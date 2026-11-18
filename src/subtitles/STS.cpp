@@ -600,7 +600,7 @@ static bool OpenSubViewer(CTextFile* file, CSimpleTextSubtitle& ret, int CharSet
             for(size_t i = 0; i < buff.GetLength() && buff[i] == '[';)
             {
                 int j = buff.Find(']', ++i);
-                if(j < i) break;
+                if(j < 0 || static_cast<size_t>(j) < i) break;
 
                 CStringW tag = buff.Mid(i, j - i);
                 tag.Trim();
