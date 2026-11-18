@@ -32,6 +32,7 @@ class CTextInputPin : public CSubtitleInputPin
 protected:
     void AddSubStream(ISubStream* pSubStream);
     void RemoveSubStream(ISubStream* pSubStream);
+    HRESULT ReplaceSubStream(ISubStream* pOldSubStream, ISubStream* pNewSubStream);
     void InvalidateSubtitle(REFERENCE_TIME rtStart, ISubStream* pSubStream);
 
 public:

@@ -29,28 +29,37 @@
 
 class CSubtitleInputPin : public CBaseInputPin
 {
+    // Control paths lock filter -> receive; streaming locks receive only.
+    // Queue callbacks must not run while the subtitle lock is held.
     CCritSec m_csReceive;
 
     CCritSec* m_pSubLock;
     CComPtr<ISubStream> m_pSubStream;
 
+    HRESULT InitializeSubStream(const CMediaType& mt, IPin* pConnector, CComPtr<ISubStream>& pSubStream);
+
 protected:
     virtual void AddSubStream(ISubStream* pSubStream) = 0;
     virtual void RemoveSubStream(ISubStream* pSubStream) = 0;
+    virtual HRESULT ReplaceSubStream(ISubStream* pOldSubStream, ISubStream* pNewSubStream) = 0;
     virtual void InvalidateSubtitle(REFERENCE_TIME rtStart, ISubStream* pSubStream) = 0;
 
 public:
     CSubtitleInputPin(CBaseFilter* pFilter, CCritSec* pLock, CCritSec* pSubLock, HRESULT* phr);
 
     HRESULT CheckMediaType(const CMediaType* pmt);
+    HRESULT SetMediaType(const CMediaType* pmt);
     HRESULT CompleteConnect(IPin* pReceivePin);
     HRESULT BreakConnect();
     STDMETHODIMP ReceiveConnection(IPin* pConnector, const AM_MEDIA_TYPE* pmt);
     STDMETHODIMP NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate);
     STDMETHODIMP Receive(IMediaSample* pSample);
 
-    ISubStream* GetSubStream()
+    CComPtr<ISubStream> GetSubStream()
     {
+        // Return a strong snapshot: Open uses it after releasing this lock.
+        // Do not take the receive lock while Open holds the queue lock.
+        CAutoLock subtitleLock(m_pSubLock);
         return m_pSubStream;
     }
 };

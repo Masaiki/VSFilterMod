@@ -1477,8 +1477,9 @@ bool CDirectVobSubFilter::Open()
 
     for(ptrdiff_t i = 0; i < m_pTextInput.GetCount(); i++)
     {
-        if(m_pTextInput[i]->IsConnected())
-            m_pSubStreams.AddTail(m_pTextInput[i]->GetSubStream());
+        CComPtr<ISubStream> pSubStream = m_pTextInput[i]->GetSubStream();
+        if(pSubStream)
+            m_pSubStreams.AddTail(pSubStream);
     }
 
     if(S_FALSE == put_SelectedLanguage(FindPreferedLanguage()))
@@ -1656,6 +1657,10 @@ void CDirectVobSubFilter::AddSubStream(ISubStream* pSubStream)
         HRESULT hr = S_OK;
         m_pTextInput.Add(new CTextInputPin(this, m_pLock, &m_csSubLock, &hr));
     }
+
+    // A subtitle pin can connect after streaming has started. The queue must
+    // follow the installed stream rather than retaining its previous provider.
+    UpdateSubtitle(false);
 }
 
 void CDirectVobSubFilter::RemoveSubStream(ISubStream* pSubStream)
@@ -1663,7 +1668,74 @@ void CDirectVobSubFilter::RemoveSubStream(ISubStream* pSubStream)
     CAutoLock cAutoLock(&m_csQueueLock);
 
     POSITION pos = m_pSubStreams.Find(pSubStream);
-    if(pos) m_pSubStreams.RemoveAt(pos);
+    if(pos)
+    {
+        // Keep the same selected stream when an earlier, unselected stream is
+        // removed. If the active stream is removed, select its replacement (or
+        // the preceding last stream) and release the old queue provider.
+        int first = 0;
+        for(POSITION item = m_pSubStreams.GetHeadPosition(); item;)
+        {
+            CComPtr<ISubStream> stream = m_pSubStreams.GetNext(item);
+            if(stream == pSubStream) break;
+            first += stream->GetStreamCount();
+        }
+        const int removed = pSubStream->GetStreamCount();
+        if(m_iSelectedLanguage >= first + removed)
+            m_iSelectedLanguage -= removed;
+        else if(m_iSelectedLanguage >= first)
+            m_iSelectedLanguage = first;
+
+        m_pSubStreams.RemoveAt(pos);
+        int count = 0;
+        for(POSITION item = m_pSubStreams.GetHeadPosition(); item;)
+            count += m_pSubStreams.GetNext(item)->GetStreamCount();
+        m_iSelectedLanguage = count ? min(m_iSelectedLanguage, count - 1) : 0;
+        UpdateSubtitle(false);
+    }
+}
+
+HRESULT CDirectVobSubFilter::ReplaceSubStream(ISubStream* pOldSubStream, ISubStream* pNewSubStream)
+{
+    CAutoLock cAutoLock(&m_csQueueLock);
+
+    if(!pNewSubStream) return E_POINTER;
+    POSITION pos = m_pSubStreams.Find(pOldSubStream);
+    if(!pos)
+    {
+        // Open may have rebuilt the list from GetSubStream after the pin
+        // published its new decoder. In that case it is already installed.
+        if(!m_pSubStreams.Find(pNewSubStream)) return VFW_E_NOT_CONNECTED;
+        UpdateSubtitle(false);
+        return S_OK;
+    }
+
+    int first = 0;
+    for(POSITION item = m_pSubStreams.GetHeadPosition(); item;)
+    {
+        CComPtr<ISubStream> stream = m_pSubStreams.GetNext(item);
+        if(stream == pOldSubStream) break;
+        first += stream->GetStreamCount();
+    }
+
+    const int oldCount = pOldSubStream->GetStreamCount();
+    const int newCount = pNewSubStream->GetStreamCount();
+    if(m_iSelectedLanguage >= first + oldCount)
+        m_iSelectedLanguage += newCount - oldCount;
+    else if(m_iSelectedLanguage >= first)
+        m_iSelectedLanguage = first + (newCount ? min(m_iSelectedLanguage - first, newCount - 1) : 0);
+
+    // Do not Remove+Add: both other pins' order and the selected stream's local
+    // index must survive a codec/header replacement of an embedded input.
+    m_pSubStreams.SetAt(pos, pNewSubStream);
+    int count = 0;
+    for(POSITION item = m_pSubStreams.GetHeadPosition(); item;)
+        count += m_pSubStreams.GetNext(item)->GetStreamCount();
+    m_iSelectedLanguage = count ? min(m_iSelectedLanguage, count - 1) : 0;
+
+    // Stay under the queue lock, but never call a props-lock-taking getter here.
+    UpdateSubtitle(false);
+    return S_OK;
 }
 
 void CDirectVobSubFilter::Post_EC_OLE_EVENT(CString str, DWORD_PTR nSubtitleId)

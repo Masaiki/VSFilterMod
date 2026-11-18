@@ -142,22 +142,23 @@ HRESULT CSubtitleInputPin::CheckMediaType(const CMediaType* pmt)
     return GetSubtitleFormat(*pmt, psi, pHeader, len);
 }
 
-HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
+HRESULT CSubtitleInputPin::InitializeSubStream(const CMediaType& mt, IPin* pConnector, CComPtr<ISubStream>& pSubStream)
 {
-    if(m_mt.majortype == MEDIATYPE_Text)
+    // Build privately so a failed header cannot replace the installed decoder.
+    if(mt.majortype == MEDIATYPE_Text)
     {
-        if(!(m_pSubStream = DNew CRenderedTextSubtitle(m_pSubLock))) return E_FAIL;
-        CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)m_pSubStream;
-        pRTS->m_name = CString(GetPinName(pReceivePin)) + _T(" (embeded)");
+        if(!(pSubStream = DNew CRenderedTextSubtitle(m_pSubLock))) return E_OUTOFMEMORY;
+        CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)pSubStream;
+        pRTS->m_name = CString(GetPinName(pConnector)) + _T(" (embeded)");
         pRTS->m_dstScreenSize = CSize(384, 288);
         pRTS->CreateDefaultStyle(DEFAULT_CHARSET);
     }
-    else if(m_mt.majortype == MEDIATYPE_Subtitle)
+    else if(mt.majortype == MEDIATYPE_Subtitle)
     {
         const SUBTITLEINFO* psi;
         BYTE* pHeader;
         int headerLength;
-        HRESULT hr = GetSubtitleFormat(m_mt, psi, pHeader, headerLength);
+        HRESULT hr = GetSubtitleFormat(mt, psi, pHeader, headerLength);
         if(FAILED(hr)) return hr;
 
         CString name;
@@ -175,14 +176,14 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
             if(trackName[0] != 0) name += _T(" (") + CString(trackName) + _T(")");
         }
 
-        if(m_mt.subtype == MEDIASUBTYPE_UTF8
-           /*|| m_mt.subtype == MEDIASUBTYPE_USF*/
-           || m_mt.subtype == MEDIASUBTYPE_SSA
-           || m_mt.subtype == MEDIASUBTYPE_ASS
-           || m_mt.subtype == MEDIASUBTYPE_ASS2)
+        if(mt.subtype == MEDIASUBTYPE_UTF8
+           /*|| mt.subtype == MEDIASUBTYPE_USF*/
+           || mt.subtype == MEDIASUBTYPE_SSA
+           || mt.subtype == MEDIASUBTYPE_ASS
+           || mt.subtype == MEDIASUBTYPE_ASS2)
         {
-            if(!(m_pSubStream = DNew CRenderedTextSubtitle(m_pSubLock))) return E_FAIL;
-            CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)m_pSubStream;
+            if(!(pSubStream = DNew CRenderedTextSubtitle(m_pSubLock))) return E_OUTOFMEMORY;
+            CRenderedTextSubtitle* pRTS = (CRenderedTextSubtitle*)(ISubStream*)pSubStream;
             pRTS->m_name = name;
             pRTS->m_lcid = lcid;
             pRTS->m_dstScreenSize = CSize(384, 288);
@@ -209,38 +210,113 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
             }
 
         }
-        else if(m_mt.subtype == MEDIASUBTYPE_SSF)
+        else if(mt.subtype == MEDIASUBTYPE_SSF)
         {
-            if(!(m_pSubStream = DNew ssf::CRenderer(m_pSubLock))) return E_FAIL;
-            ssf::CRenderer* pSSF = (ssf::CRenderer*)(ISubStream*)m_pSubStream;
+            if(!(pSubStream = DNew ssf::CRenderer(m_pSubLock))) return E_OUTOFMEMORY;
+            ssf::CRenderer* pSSF = (ssf::CRenderer*)(ISubStream*)pSubStream;
             if(!pSSF->Open(ssf::MemoryInputStream(pHeader, headerLength, false, false), name))
                 return VFW_E_INVALIDMEDIATYPE;
         }
-        else if(m_mt.subtype == MEDIASUBTYPE_VOBSUB)
+        else if(mt.subtype == MEDIASUBTYPE_VOBSUB)
         {
-            if(!(m_pSubStream = DNew CVobSubStream(m_pSubLock))) return E_FAIL;
-            CVobSubStream* pVSS = (CVobSubStream*)(ISubStream*)m_pSubStream;
+            if(!(pSubStream = DNew CVobSubStream(m_pSubLock))) return E_OUTOFMEMORY;
+            CVobSubStream* pVSS = (CVobSubStream*)(ISubStream*)pSubStream;
             pVSS->Open(name, pHeader, headerLength);
         }
-        else if(m_mt.subtype == MEDIASUBTYPE_HDMVSUB)
+        else if(mt.subtype == MEDIASUBTYPE_HDMVSUB || mt.subtype == MEDIASUBTYPE_DVB_SUBTITLES)
         {
-            if(!(m_pSubStream = DNew CRenderedHdmvSubtitle(m_pSubLock, ST_HDMV))) return E_FAIL;
-        }
-        else if(m_mt.subtype == MEDIASUBTYPE_DVB_SUBTITLES)
-        {
-            if(!(m_pSubStream = DNew CRenderedHdmvSubtitle(m_pSubLock, ST_DVB))) return E_FAIL;
+            const SUBTITLE_TYPE type = mt.subtype == MEDIASUBTYPE_HDMVSUB ? ST_HDMV : ST_DVB;
+            if(!(pSubStream = DNew CRenderedHdmvSubtitle(m_pSubLock, type))) return E_OUTOFMEMORY;
+            // Dynamic replacement inherits the current segment without clearing
+            // the new text header or notifying unrelated subtitle pins.
+            CRenderedHdmvSubtitle* pHdmv = (CRenderedHdmvSubtitle*)(ISubStream*)pSubStream;
+            pHdmv->NewSegment(m_tStart, m_tStop, m_dRate);
         }
     }
 
-    AddSubStream(m_pSubStream);
+    if(!pSubStream || pSubStream->GetStreamCount() <= 0) return VFW_E_INVALIDMEDIATYPE;
+    return S_OK;
+}
 
-    return __super::CompleteConnect(pReceivePin);
+HRESULT CSubtitleInputPin::SetMediaType(const CMediaType* pmt)
+{
+    // Lock order: filter -> pin receive -> queue -> subtitle. Never first
+    // acquire the filter lock while holding the pin lock, or enter a queue
+    // callback with the subtitle lock held.
+    CAutoLock filterLock(m_pLock);
+    CAutoLock receiveLock(&m_csReceive);
+
+    HRESULT hr = CheckMediaType(pmt);
+    if(hr != S_OK) return hr;
+
+    // CBasePin::SetMediaType only copies m_mt, freeing it first. Stage that copy
+    // and transfer ownership instead, so rollback never needs allocation.
+    CMediaType newType;
+    hr = newType.Set(*pmt);
+    if(FAILED(hr))
+    {
+        // CopyMediaType has not AddRef'd pUnk if format allocation failed.
+        newType.pUnk = NULL;
+        return hr;
+    }
+    CComPtr<ISubStream> pNewSubStream;
+    hr = InitializeSubStream(newType, m_Connected, pNewSubStream);
+    if(FAILED(hr)) return hr;
+
+    CMediaType oldType;
+    static_cast<AM_MEDIA_TYPE&>(oldType) = static_cast<const AM_MEDIA_TYPE&>(m_mt);
+    static_cast<AM_MEDIA_TYPE&>(m_mt) = static_cast<const AM_MEDIA_TYPE&>(newType);
+    ZeroMemory(static_cast<AM_MEDIA_TYPE*>(&newType), sizeof(AM_MEDIA_TYPE));
+
+    CComPtr<ISubStream> pOldSubStream = m_pSubStream;
+    // GetSubStream is read under the queue lock by Open. Publish under the
+    // subtitle lock, releasing it before entering any queue callback.
+    {
+        CAutoLock subtitleLock(m_pSubLock);
+        m_pSubStream = pNewSubStream;
+    }
+    // First connection joins the stream list only in CompleteConnect.
+    // Reconnection replaces in place, retaining order and the local index.
+    if(pOldSubStream) hr = ReplaceSubStream(pOldSubStream, pNewSubStream);
+    if(FAILED(hr))
+    {
+        FreeMediaType(m_mt);
+        static_cast<AM_MEDIA_TYPE&>(m_mt) = static_cast<const AM_MEDIA_TYPE&>(oldType);
+        ZeroMemory(static_cast<AM_MEDIA_TYPE*>(&oldType), sizeof(AM_MEDIA_TYPE));
+        CAutoLock subtitleLock(m_pSubLock);
+        m_pSubStream = pOldSubStream;
+        return hr;
+    }
+
+    return S_OK;
+}
+
+HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
+{
+    CAutoLock filterLock(m_pLock);
+    CAutoLock receiveLock(&m_csReceive);
+
+    HRESULT hr = __super::CompleteConnect(pReceivePin);
+    if(FAILED(hr)) return hr;
+    if(!m_pSubStream) return VFW_E_INVALIDMEDIATYPE;
+    AddSubStream(m_pSubStream);
+    return S_OK;
 }
 
 HRESULT CSubtitleInputPin::BreakConnect()
 {
-    RemoveSubStream(m_pSubStream);
-    m_pSubStream = NULL;
+    CAutoLock filterLock(m_pLock);
+    CAutoLock receiveLock(&m_csReceive);
+
+    CComPtr<ISubStream> pOldSubStream;
+    {
+        CAutoLock subtitleLock(m_pSubLock);
+        pOldSubStream = m_pSubStream;
+        m_pSubStream = NULL;
+    }
+    // Revoke the pin snapshot before list removal, so concurrent Open cannot
+    // republish a disconnected stream. Keep it alive until removal completes.
+    RemoveSubStream(pOldSubStream);
 
     ASSERT(IsStopped());
 
@@ -249,22 +325,43 @@ HRESULT CSubtitleInputPin::BreakConnect()
 
 STDMETHODIMP CSubtitleInputPin::ReceiveConnection(IPin* pConnector, const AM_MEDIA_TYPE* pmt)
 {
-    if(m_Connected)
+    CheckPointer(pConnector, E_POINTER);
+    CheckPointer(pmt, E_POINTER);
+    CAutoLock filterLock(m_pLock);
+    CAutoLock receiveLock(&m_csReceive);
+
+    if(!m_Connected) return __super::ReceiveConnection(pConnector, pmt);
+    // An existing connection may renegotiate with its own upstream pin. A
+    // different peer must disconnect first and negotiate a new allocator.
+    if(pConnector != m_Connected) return VFW_E_ALREADY_CONNECTED;
+    if(!IsStopped() && !m_bCanReconnectWhenActive) return VFW_E_NOT_STOPPED;
+
+    HRESULT hr = CheckConnect(pConnector);
+    if(FAILED(hr)) return hr;
+
+    // Keep the old connection/list entry until both header and type commit
+    // succeed. Base ReceiveConnection cannot do this for an already-connected
+    // pin: clearing it first would invoke BreakConnect on any failed attempt.
+    CComPtr<IPin> oldConnector;
+    oldConnector.Attach(m_Connected);
+    CComPtr<IPin> newConnector = pConnector;
+    m_Connected = newConnector.Detach();
+    hr = SetMediaType((const CMediaType*)pmt);
+    if(FAILED(hr))
     {
-        RemoveSubStream(m_pSubStream);
-        m_pSubStream = NULL;
-
         m_Connected->Release();
-        m_Connected = NULL;
+        m_Connected = oldConnector.Detach();
     }
-
-    return __super::ReceiveConnection(pConnector, pmt);
+    // Success retains the negotiated allocator, as the old active-reconnection
+    // path did; oldConnector releases the previous pin without Remove+Add.
+    return hr;
 }
 
 STDMETHODIMP CSubtitleInputPin::NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate)
 {
     CAutoLock cAutoLock(&m_csReceive);
 
+    if(!m_Connected || !m_pSubStream) return VFW_E_NOT_CONNECTED;
     if(m_mt.majortype == MEDIATYPE_Text
        || m_mt.majortype == MEDIATYPE_Subtitle
        && (m_mt.subtype == MEDIASUBTYPE_UTF8
@@ -314,12 +411,13 @@ public IUnknown
 
 STDMETHODIMP CSubtitleInputPin::Receive(IMediaSample* pSample)
 {
-    HRESULT hr;
-
-    hr = __super::Receive(pSample);
-    if(FAILED(hr)) return hr;
-
+    // Synchronize sample properties and decoder access with pin reconnection,
+    // without holding the filter's control lock throughout the streaming path.
     CAutoLock cAutoLock(&m_csReceive);
+
+    if(!m_Connected || !m_pSubStream) return VFW_E_NOT_CONNECTED;
+    HRESULT hr = __super::Receive(pSample);
+    if(hr != S_OK) return hr;
 
     REFERENCE_TIME tStart, tStop;
     pSample->GetTime(&tStart, &tStop);

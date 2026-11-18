@@ -162,6 +162,7 @@ protected:
     // the text input pin is using these
     void AddSubStream(ISubStream* pSubStream);
     void RemoveSubStream(ISubStream* pSubStream);
+    HRESULT ReplaceSubStream(ISubStream* pOldSubStream, ISubStream* pNewSubStream);
     void Post_EC_OLE_EVENT(CString str, DWORD_PTR nSubtitleId = -1);
 
 private:
