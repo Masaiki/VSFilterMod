@@ -378,7 +378,9 @@ BOOL CTextFile::ReadString(CStringW& str)
             if(c == '\n') break;
             stra += c;
         }
-        str = CStringW(CString(stra)); // TODO: codepage
+        // Non-Unicode subtitles retain bytes in WCHARs until the parser applies
+        // the style charset. An ACP conversion here would decode them twice.
+        str = AToW(stra);
     }
     else if(m_encoding == UTF8)
     {
