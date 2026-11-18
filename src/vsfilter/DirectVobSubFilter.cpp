@@ -1311,30 +1311,21 @@ bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
     if(level == 1)
         fRet = m_fExternalLoad = m_fWebLoad = m_fEmbeddedLoad = true;
 
-    // find text stream on known splitters
-
+    // Detect subtitle capabilities, not a fixed list of splitter CLSIDs. Modern
+    // splitters may connect video before their subtitle output is connected.
     if(!fRet && m_fEmbeddedLoad)
     {
-        CComPtr<IBaseFilter> pBF;
-        if((pBF = FindFilter(CLSID_OggSplitter, pGraph)) || (pBF = FindFilter(CLSID_AviSplitter, pGraph))
-           || (pBF = FindFilter(L"{34293064-02F2-41D5-9D75-CC5967ACA1AB}", pGraph)) // matroska demux
-           || (pBF = FindFilter(L"{0A68C3B5-9164-4a54-AFAF-995B2FF0E0D4}", pGraph)) // matroska source
-           || (pBF = FindFilter(L"{149D2E01-C32E-4939-80F6-C07B81015A7A}", pGraph)) // matroska splitter
-           || (pBF = FindFilter(L"{9AB95E90-1F37-427e-9B3D-257FB0CB25F7}", pGraph)) // Haali's matroska splitter (?)
-           || (pBF = FindFilter(L"{55DA30FC-F16B-49fc-BAA5-AE59FC65F82D}", pGraph)) // Haali's matroska splitter
-           || (pBF = FindFilter(L"{52B63861-DC93-11CE-A099-00AA00479A58}", pGraph)) // 3ivx splitter
-           || (pBF = FindFilter(L"{6D3688CE-3E9D-42F4-92CA-8A11119D25CD}", pGraph)) // our ogg source
-           || (pBF = FindFilter(L"{9FF48807-E133-40AA-826F-9B2959E5232D}", pGraph)) // our ogg splitter
-           || (pBF = FindFilter(L"{803E8280-F3CE-4201-982C-8CD8FB512004}", pGraph)) // dsm source
-           || (pBF = FindFilter(L"{0912B4DD-A30A-4568-B590-7179EBB420EC}", pGraph)) // dsm splitter
-           || (pBF = FindFilter(L"{3CCC052E-BDEE-408a-BEA7-90914EF2964B}", pGraph)) // mp4 source
-           || (pBF = FindFilter(L"{61F47056-E400-43d3-AF1E-AB7DFFD4C4AD}", pGraph))) // mp4 splitter
+        BeginEnumFilters(pGraph, pEF, pBF)
         {
             BeginEnumPins(pBF, pEP, pPin)
             {
+                PIN_DIRECTION dir;
+                if(FAILED(pPin->QueryDirection(&dir)) || dir != PINDIR_OUTPUT)
+                    continue;
+
                 BeginEnumMediaTypes(pPin, pEM, pmt)
                 {
-                    if(pmt->majortype == MEDIATYPE_Text || pmt->majortype == MEDIATYPE_Subtitle)
+                    if(m_pTextInput[0]->CheckMediaType((const CMediaType*)pmt) == S_OK)
                     {
                         fRet = true;
                         break;
@@ -1343,8 +1334,10 @@ bool CDirectVobSubFilter2::ShouldWeAutoload(IFilterGraph* pGraph)
                 EndEnumMediaTypes(pmt)
                 if(fRet) break;
             }
-            EndEnumFilters
+            EndEnumPins
+            if(fRet) break;
         }
+        EndEnumFilters
     }
 
     // find file name
