@@ -26,6 +26,7 @@
 #include "SSF.h"
 #include "RenderedHdmvSubtitle.h"
 
+#include <climits>
 #include <initguid.h>
 #include <moreuuids.h>
 
@@ -56,17 +57,89 @@ CSubtitleInputPin::CSubtitleInputPin(CBaseFilter* pFilter, CCritSec* pLock, CCri
     m_bCanReconnectWhenActive = TRUE;
 }
 
+static bool IsTextSubtitle(const GUID& subtype)
+{
+    return subtype == MEDIASUBTYPE_UTF8 || subtype == MEDIASUBTYPE_SSA
+           || subtype == MEDIASUBTYPE_ASS || subtype == MEDIASUBTYPE_ASS2;
+}
+
+static bool HasTextSubtitleBOM(const BYTE* pHeader, int len)
+{
+    return (len >= 3 && pHeader[0] == 0xef && pHeader[1] == 0xbb && pHeader[2] == 0xbf)
+           || (len >= 2 && ((pHeader[0] == 0xff && pHeader[1] == 0xfe)
+                           || (pHeader[0] == 0xfe && pHeader[1] == 0xff)));
+}
+
+static HRESULT GetSubtitleFormat(const CMediaType& mt, const SUBTITLEINFO*& psi, BYTE*& pHeader, int& len)
+{
+    psi = NULL;
+    pHeader = NULL;
+    len = 0;
+
+    // The old pin did not check the format GUID. Keep accepting an unlabeled
+    // SUBTITLEINFO, but never reinterpret another explicitly declared format.
+    if(mt.formattype != FORMAT_SubtitleInfo && mt.formattype != FORMAT_None && mt.formattype != GUID_NULL)
+        return VFW_E_INVALIDMEDIATYPE;
+
+    if(mt.cbFormat == 0)
+    {
+        // Text and bitmap streams can use defaults without codec private data.
+        // SSF requires SUBTITLEINFO both here and when reopening on NewSegment.
+        return mt.subtype == MEDIASUBTYPE_SSF ? VFW_E_INVALIDMEDIATYPE : S_OK;
+    }
+
+    if(mt.pbFormat == NULL || mt.cbFormat < sizeof(SUBTITLEINFO))
+        return VFW_E_INVALIDMEDIATYPE;
+
+    psi = (const SUBTITLEINFO*)mt.pbFormat;
+    DWORD offset = psi->dwOffset;
+    // Preserve the old text/bitmap fallback for metadata-only zero-offset blocks.
+    if(offset == 0 && mt.cbFormat == sizeof(SUBTITLEINFO) && mt.subtype != MEDIASUBTYPE_SSF)
+        offset = mt.cbFormat;
+
+    if(offset < sizeof(SUBTITLEINFO) || offset > mt.cbFormat)
+        return VFW_E_INVALIDMEDIATYPE;
+
+    const DWORD headerLength = mt.cbFormat - offset;
+    const bool text = IsTextSubtitle(mt.subtype);
+    if(headerLength > (DWORD)(text ? INT_MAX - 3 : INT_MAX))
+        return VFW_E_INVALIDMEDIATYPE;
+
+    pHeader = mt.pbFormat + offset;
+    len = (int)headerLength;
+    if(text || mt.subtype == MEDIASUBTYPE_SSF)
+    {
+        // UTF-32LE shares its first two bytes with UTF-16LE. Reject it before
+        // BOM detection; neither text renderer supports UTF-32.
+        if(len >= 4 && ((pHeader[0] == 0xff && pHeader[1] == 0xfe && pHeader[2] == 0 && pHeader[3] == 0)
+                        || (pHeader[0] == 0 && pHeader[1] == 0 && pHeader[2] == 0xfe && pHeader[3] == 0xff)))
+            return VFW_E_INVALIDMEDIATYPE;
+
+        if(len >= 2 && ((pHeader[0] == 0xff && pHeader[1] == 0xfe)
+                        || (pHeader[0] == 0xfe && pHeader[1] == 0xff)) && (len & 1))
+            return VFW_E_INVALIDMEDIATYPE;
+    }
+
+    return S_OK;
+}
+
 HRESULT CSubtitleInputPin::CheckMediaType(const CMediaType* pmt)
 {
-    return pmt->majortype == MEDIATYPE_Text && (pmt->subtype == MEDIASUBTYPE_NULL || pmt->subtype == FOURCCMap((DWORD)0))
-           || pmt->majortype == MEDIATYPE_Subtitle && pmt->subtype == MEDIASUBTYPE_UTF8
-           || pmt->majortype == MEDIATYPE_Subtitle && (pmt->subtype == MEDIASUBTYPE_SSA || pmt->subtype == MEDIASUBTYPE_ASS || pmt->subtype == MEDIASUBTYPE_ASS2)
-           || pmt->majortype == MEDIATYPE_Subtitle && pmt->subtype == MEDIASUBTYPE_SSF
-           || pmt->majortype == MEDIATYPE_Subtitle && (pmt->subtype == MEDIASUBTYPE_VOBSUB)
-           || pmt->majortype == MEDIATYPE_Subtitle && pmt->subtype == MEDIASUBTYPE_HDMVSUB
-           || pmt->majortype == MEDIATYPE_Subtitle && pmt->subtype == MEDIASUBTYPE_DVB_SUBTITLES
-           ? S_OK
-           : E_FAIL;
+    if(pmt == NULL) return E_POINTER;
+
+    if(pmt->majortype == MEDIATYPE_Text)
+        return pmt->subtype == MEDIASUBTYPE_NULL || pmt->subtype == FOURCCMap((DWORD)0) ? S_OK : E_FAIL;
+
+    if(pmt->majortype != MEDIATYPE_Subtitle
+       || !(IsTextSubtitle(pmt->subtype) || pmt->subtype == MEDIASUBTYPE_SSF
+            || pmt->subtype == MEDIASUBTYPE_VOBSUB || pmt->subtype == MEDIASUBTYPE_HDMVSUB
+            || pmt->subtype == MEDIASUBTYPE_DVB_SUBTITLES))
+        return E_FAIL;
+
+    const SUBTITLEINFO* psi;
+    BYTE* pHeader;
+    int len;
+    return GetSubtitleFormat(*pmt, psi, pHeader, len);
 }
 
 HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
@@ -81,19 +154,25 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
     }
     else if(m_mt.majortype == MEDIATYPE_Subtitle)
     {
-        SUBTITLEINFO*	psi		= (SUBTITLEINFO*)m_mt.pbFormat;
-        DWORD			dwOffset	= 0;
-        CString			name;
-        LCID			lcid = 0;
+        const SUBTITLEINFO* psi;
+        BYTE* pHeader;
+        int headerLength;
+        HRESULT hr = GetSubtitleFormat(m_mt, psi, pHeader, headerLength);
+        if(FAILED(hr)) return hr;
 
+        CString name;
+        LCID lcid = 0;
         if(psi != NULL)
         {
-            dwOffset = psi->dwOffset;
+            CHAR language[countof(psi->IsoLang) + 1] = {};
+            WCHAR trackName[countof(psi->TrackName) + 1] = {};
+            memcpy(language, psi->IsoLang, sizeof(psi->IsoLang));
+            memcpy(trackName, psi->TrackName, sizeof(psi->TrackName));
 
-            name = ISO6392ToLanguage(psi->IsoLang);
-            lcid = ISO6392ToLcid(psi->IsoLang);
+            name = ISO6392ToLanguage(language);
+            lcid = ISO6392ToLcid(language);
             if(name.IsEmpty()) name = _T("Unknown");
-            if(wcslen(psi->TrackName) > 0) name += _T(" (") + CString(psi->TrackName) + _T(")");
+            if(trackName[0] != 0) name += _T(" (") + CString(trackName) + _T(")");
         }
 
         if(m_mt.subtype == MEDIASUBTYPE_UTF8
@@ -109,20 +188,24 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
             pRTS->m_dstScreenSize = CSize(384, 288);
             pRTS->CreateDefaultStyle(DEFAULT_CHARSET);
 
-            if(dwOffset > 0 && m_mt.cbFormat - dwOffset > 0)
+            if(headerLength > 0)
             {
-                CMediaType mt = m_mt;
-                if(mt.pbFormat[dwOffset+0] != 0xef
-                   && mt.pbFormat[dwOffset+1] != 0xbb
-                   && mt.pbFormat[dwOffset+2] != 0xfb)
+                CAutoVectorPtr<BYTE> utf8Header;
+                if(!HasTextSubtitleBOM(pHeader, headerLength))
                 {
-                    dwOffset -= 3;
-                    mt.pbFormat[dwOffset+0] = 0xef;
-                    mt.pbFormat[dwOffset+1] = 0xbb;
-                    mt.pbFormat[dwOffset+2] = 0xbf;
+                    // CodecPrivate without a BOM is UTF-8. Add its marker in
+                    // separate storage, not in SUBTITLEINFO or the original type.
+                    if(!utf8Header.Allocate(headerLength + 3)) return E_OUTOFMEMORY;
+                    utf8Header[0] = 0xef;
+                    utf8Header[1] = 0xbb;
+                    utf8Header[2] = 0xbf;
+                    memcpy((BYTE*)utf8Header + 3, pHeader, headerLength);
+                    pHeader = utf8Header;
+                    headerLength += 3;
                 }
 
-                pRTS->Open(mt.pbFormat + dwOffset, mt.cbFormat - dwOffset, DEFAULT_CHARSET, pRTS->m_name);
+                if(!pRTS->Open(pHeader, headerLength, DEFAULT_CHARSET, name))
+                    return VFW_E_INVALIDMEDIATYPE;
             }
 
         }
@@ -130,13 +213,14 @@ HRESULT CSubtitleInputPin::CompleteConnect(IPin* pReceivePin)
         {
             if(!(m_pSubStream = DNew ssf::CRenderer(m_pSubLock))) return E_FAIL;
             ssf::CRenderer* pSSF = (ssf::CRenderer*)(ISubStream*)m_pSubStream;
-            pSSF->Open(ssf::MemoryInputStream(m_mt.pbFormat + dwOffset, m_mt.cbFormat - dwOffset, false, false), name);
+            if(!pSSF->Open(ssf::MemoryInputStream(pHeader, headerLength, false, false), name))
+                return VFW_E_INVALIDMEDIATYPE;
         }
         else if(m_mt.subtype == MEDIASUBTYPE_VOBSUB)
         {
             if(!(m_pSubStream = DNew CVobSubStream(m_pSubLock))) return E_FAIL;
             CVobSubStream* pVSS = (CVobSubStream*)(ISubStream*)m_pSubStream;
-            pVSS->Open(name, m_mt.pbFormat + dwOffset, m_mt.cbFormat - dwOffset);
+            pVSS->Open(name, pHeader, headerLength);
         }
         else if(m_mt.subtype == MEDIASUBTYPE_HDMVSUB)
         {
