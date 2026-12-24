@@ -73,7 +73,7 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
     , m_scalex(scalex), m_scaley(scaley)
-    , m_fDrawn(false), m_p(INT_MAX, INT_MAX)
+    , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_relativeOrigin(0, 0)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_pOpaqueBox(NULL), isOpaqueBox(false)
 {
@@ -109,15 +109,22 @@ bool CWord::Append(CWord* w)
     return(true);
 }
 
-void CWord::Paint(CPoint p, CPoint org)
+void CWord::Paint(CPoint p, CPoint org, bool shadow)
 {
     if(!m_str) return;
 
-    if(!m_fDrawn)
+    // All three passes share the shadow's transform. Jitter and moving
+    // origins can change it even when the layout and subpixel offset match.
+    CPoint relative(org - p);
+    if(!shadow)
+        relative.Offset(-(int)(m_style.shadowDepthX + 0.5), -(int)(m_style.shadowDepthY + 0.5));
+
+    if(!m_fDrawn || relative != m_relativeOrigin)
     {
+        m_fDrawn = false;
         if(!CreatePath()) return;
 
-        Transform(CPoint((org.x - p.x) * 8, (org.y - p.y) * 8));
+        Transform(CPoint(relative.x * 8, relative.y * 8));
 
         if(!ScanConvert()) return;
 
@@ -130,9 +137,9 @@ void CWord::Paint(CPoint p, CPoint org)
             if(!CreateOpaqueBox()) return;
         }
 
-        m_fDrawn = true;
-
         if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur)) return;
+        m_relativeOrigin = relative;
+        m_fDrawn = true;
     }
     else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
@@ -142,7 +149,7 @@ void CWord::Paint(CPoint p, CPoint org)
     m_p = p;
 
     if(m_pOpaqueBox)
-        m_pOpaqueBox->Paint(p, org);
+        m_pOpaqueBox->Paint(p, org, shadow);
 }
 
 #ifdef _VSMOD
@@ -1045,7 +1052,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             w->m_style.mod_grad.subpixy = y & 7;
             w->m_style.mod_grad.fadalpha = alpha;
 #endif
-            w->Paint(CPoint(x, y), org);
+            w->Paint(CPoint(x, y), org, true);
 
             if(w->m_style.borderStyle == 0)
             {
@@ -3218,10 +3225,6 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
         str = str.Mid(i);
     }
-
-    // just a "work-around" solution... in most cases nobody will want to use \org together with moving but without rotating the subs
-    if(sub->m_effects[EF_ORG] && (sub->m_effects[EF_MOVE] || sub->m_effects[EF_BANNER] || sub->m_effects[EF_SCROLL]))
-        sub->m_fAnimated = true;
 
     sub->m_scrAlignment = abs(sub->m_scrAlignment);
 

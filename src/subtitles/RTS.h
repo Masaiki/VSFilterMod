@@ -39,6 +39,7 @@ class CWord : public Rasterizer
 {
     bool m_fDrawn;
     CPoint m_p;
+    CPoint m_relativeOrigin;
 
     void Transform(CPoint org);
 
@@ -69,7 +70,7 @@ public:
     virtual CWord* Copy() = 0;
     virtual bool Append(CWord* w);
 
-    void Paint(CPoint p, CPoint org);
+    void Paint(CPoint p, CPoint org, bool shadow = false);
 };
 
 class CText : public CWord
