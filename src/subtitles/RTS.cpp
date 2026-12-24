@@ -1867,6 +1867,13 @@ void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, CStringW str, STSStyle&
     }
 }
 
+COLORREF CRenderedTextSubtitle::AnimateColor(COLORREF dst, COLORREF src, bool animate)
+{
+    return (int(CalcAnimation(dst & 0x0000ff, src & 0x0000ff, animate)) & 0x0000ff)
+         | (int(CalcAnimation(dst & 0x00ff00, src & 0x00ff00, animate)) & 0x00ff00)
+         | (int(CalcAnimation(dst & 0xff0000, src & 0xff0000, animate)) & 0xff0000);
+}
+
 bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
 {
     if(!sub) return(false);
@@ -2051,39 +2058,18 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
         CStringW p = params.GetCount() > 0 ? params[0] : L"";
 
-        if(cmd == "1c" || cmd == L"2c" || cmd == L"3c" || cmd == L"4c")
+        if(cmd == L"c" || cmd == L"1c" || cmd == L"2c" || cmd == L"3c" || cmd == L"4c")
         {
-            int i = cmd[0] - '1';
-
-            DWORD c = wcstol(p, NULL, 16);
-            style.colors[i] = !p.IsEmpty()
-                              ? (((int)CalcAnimation(c & 0xff, style.colors[i] & 0xff, fAnimate)) & 0xff
-                                 | ((int)CalcAnimation(c & 0xff00, style.colors[i] & 0xff00, fAnimate)) & 0xff00
-                                 | ((int)CalcAnimation(c & 0xff0000, style.colors[i] & 0xff0000, fAnimate)) & 0xff0000)
-                              : org.colors[i];
-#ifdef _VSMOD // patch m004. gradient colors
-            style.mod_grad.colors[i] = style.colors[i];
+            const int i = cmd == L"c" ? 0 : cmd[0] - '1';
+            const COLORREF target = p.IsEmpty() ? org.colors[i] : wcstol(p, NULL, 16);
+            style.colors[i] = p.IsEmpty() ? target : AnimateColor(target, style.colors[i], fAnimate);
+#ifdef _VSMOD
+            // The style stores ASS BGR, while gradient corners store output RGB.
             if(!fAnimate)
-            {
                 style.mod_grad.mode[i] = 0;
-                for(int j = 0; j < 4; j++)
-                {
-                    style.mod_grad.color[i][j] = !p.IsEmpty()
-                                                 ? revcolor(c & 0xffffff)
-                                                 : org.mod_grad.color[i][j];
-                }
-            }
-            else if(style.mod_grad.mode[i] != 0)
-            {
-                for(int j = 0; j < 4; j++)
-                {
-                    style.mod_grad.color[i][j] = !p.IsEmpty()
-                                                 ? (((int)CalcAnimation(c & 0xff, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
-                                                    | ((int)CalcAnimation(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate)) & 0xff00
-                                                    | ((int)CalcAnimation(c & 0xff0000, style.mod_grad.color[i][j] & 0xff0000, fAnimate)) & 0xff0000)
-                                                 : org.colors[i];
-                }
-            }
+            const COLORREF rgb = revcolor(target);
+            for(COLORREF& corner : style.mod_grad.color[i])
+                corner = fAnimate && !p.IsEmpty() ? AnimateColor(rgb, corner, true) : rgb;
 #endif
         }
         else if(cmd == L"1a" || cmd == L"2a" || cmd == L"3a" || cmd == L"4a")
@@ -2095,7 +2081,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                              ? (BYTE)CalcAnimation(al, style.alpha[i], fAnimate)
                              : org.alpha[i];
 #ifdef _VSMOD // patch m004. gradient colors
-            style.mod_grad.alphas[i] = style.alpha[i];
             style.mod_grad.b_images[i].alpha = 255 - style.alpha[i];
             if(!fAnimate)
             {
@@ -2189,15 +2174,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             if(params.GetCount() >= 4)
             {
-                DWORD c;
                 for(int j = 0; j < 4; j++)
                 {
-                    c = wcstol(params[j].Trim(L"&H"), NULL, 16);
-                    style.mod_grad.color[i][j] = !p.IsEmpty()
-                                                 ? (((int)CalcAnimation((c & 0xff0000) >> 16, style.mod_grad.color[i][j] & 0xff, fAnimate)) & 0xff
-                                                    | ((int)CalcAnimation(c & 0xff00, style.mod_grad.color[i][j] & 0xff00, fAnimate)) & 0xff00
-                                                    | ((int)CalcAnimation((c & 0xff) << 16, style.mod_grad.color[i][j] & 0xff0000, fAnimate)) & 0xff0000)
-                                                 : org.mod_grad.color[i][j];
+                    const COLORREF target = revcolor(wcstol(params[j].Trim(L"&H"), NULL, 16));
+                    COLORREF& corner = style.mod_grad.color[i][j];
+                    corner = p.IsEmpty() ? revcolor(org.colors[i]) : AnimateColor(target, corner, fAnimate);
                 }
                 if (style.mod_grad.mode[i] == 0)
                 {
@@ -2206,11 +2187,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                         style.mod_grad.alpha[i][j] = style.alpha[i];
                     }
                 }
-                //if (!fAnimate)
                 style.mod_grad.mode[i] = 1;
-
-                if (i == 0 || i == 1)
-                    style.mod_grad.mode[0] = style.mod_grad.mode[1] = 1;
             }
         }
         else if(cmd == L"1va" || cmd == L"2va" || cmd == L"3va" || cmd == L"4va")
@@ -2233,13 +2210,9 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                         style.mod_grad.color[i][j] = revcolor(style.colors[i]);
                     }
                 }
-                //if (!fAnimate)
                 style.mod_grad.mode[i] = 1;
-
-                if (i == 0 || i == 1) {
-                    style.mod_grad.mode[0] = style.mod_grad.mode[1] = 1;
+                if(i < 2)
                     style.mod_grad.bodyIsGradAlpha = true;
-                }
             }
         }
 #endif
@@ -2252,7 +2225,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                                  ? (BYTE)CalcAnimation(al, style.alpha[i], fAnimate)
                                  : org.alpha[i];
 #ifdef _VSMOD // patch m004. gradient colors
-                style.mod_grad.alphas[i] = style.alpha[i];
                 if(!fAnimate)
                 {
                     //style.mod_grad.mode[i] = 0;
@@ -2361,41 +2333,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     (int)CalcAnimation(sub->m_scalex * r.right + o.x, sub->m_clip.right, fAnimate),
                     (int)CalcAnimation(sub->m_scaley * r.bottom + o.y, sub->m_clip.bottom, fAnimate));
             }
-        }
-        else if(cmd == L"c")
-        {
-            DWORD c = wcstol(p, NULL, 16);
-            style.colors[0] = !p.IsEmpty()
-                              ? (((int)CalcAnimation(c & 0xff, style.colors[0] & 0xff, fAnimate)) & 0xff
-                                 | ((int)CalcAnimation(c & 0xff00, style.colors[0] & 0xff00, fAnimate)) & 0xff00
-                                 | ((int)CalcAnimation(c & 0xff0000, style.colors[0] & 0xff0000, fAnimate)) & 0xff0000)
-                              : org.colors[0];
-#ifdef _VSMOD // patch m004. gradient colors
-            style.mod_grad.colors[0] = style.colors[0];
-            if(!fAnimate)
-            {
-                style.mod_grad.mode[0] = 0;
-                for(int j = 0; j < 4; j++)
-                {
-                    style.mod_grad.color[0][j] = !p.IsEmpty()
-                                                 ? ((int)c & 0xff
-                                                    | (int)c & 0xff00
-                                                    | (int)c & 0xff0000)
-                                                 : org.mod_grad.color[0][j];
-                }
-            }
-            else if(style.mod_grad.mode[0] != 0)
-            {
-                for(int j = 0; j < 4; j++)
-                {
-                    style.mod_grad.color[0][j] = !p.IsEmpty()
-                                                 ? (((int)CalcAnimation(c & 0xff, style.mod_grad.color[0][j] & 0xff, fAnimate)) & 0xff
-                                                    | ((int)CalcAnimation(c & 0xff00, style.mod_grad.color[0][j] & 0xff00, fAnimate)) & 0xff00
-                                                    | ((int)CalcAnimation(c & 0xff0000, style.mod_grad.color[0][j] & 0xff0000, fAnimate)) & 0xff0000)
-                                                 : org.colors[0];
-                }
-            }
-#endif
         }
 #ifdef _VSMOD // patch m008. distort
         else if(cmd == L"distort")

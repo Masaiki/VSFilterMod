@@ -80,14 +80,13 @@ public:
 class MOD_GRADIENT
 {
 public:
-    COLORREF	colors[4]; // c
-    COLORREF	alphas[4]; // a
     COLORREF	color[4][4]; // vc (rgb is reverted to style.colors)
     BYTE		alpha[4][4]; // va
     bool        bodyIsGradAlpha;
     int		mode[4];
 
 // for renderer
+    DWORD solid[2]; // Packed primary and secondary colors for mixed karaoke fills.
     int		height;
     int		width;
     int		xoffset;

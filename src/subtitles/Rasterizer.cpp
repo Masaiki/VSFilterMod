@@ -1841,6 +1841,12 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #ifdef _VSMOD // patch m006. moveable vector clip
     rnfo.mod_vc = mod_vc;
     rnfo.mod_grad = mod_grad;
+    if(typ == 0)
+    {
+        // PaintBody has already applied the fade and converted transparency to opacity.
+        rnfo.mod_grad.solid[0] = switchpts[0];
+        rnfo.mod_grad.solid[1] = switchpts[2];
+    }
     rnfo.mod_grad.width = mOverlayWidth;
     rnfo.mod_grad.height = mOverlayHeight;
     rnfo.mod_grad.xoffset = xo;

@@ -248,6 +248,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     bool ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org);
 
     double CalcAnimation(double dst, double src, bool fAnimate);
+    COLORREF AnimateColor(COLORREF dst, COLORREF src, bool animate);
 
     CSubtitle* GetSubtitle(int entry);
 

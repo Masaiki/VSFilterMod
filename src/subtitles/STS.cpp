@@ -1669,9 +1669,6 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
                 //set initial value for gradient
                 for (int i = 0; i < 4; ++i)
                 {
-                    style->mod_grad.alphas[i] = style->alpha[i];
-                    style->mod_grad.colors[i] = style->colors[i];
-
                     COLORREF revClr = revcolor(style->colors[i]);
                     for (int j = 0; j < 4; ++j)
                     {
@@ -3802,13 +3799,9 @@ bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
 void MOD_GRADIENT::clear()
 {
     memset(&color, 0, sizeof(color));
-    memset(&colors, 0, sizeof(colors));
+    memset(&solid, 0, sizeof(solid));
     memset(&alpha, 0, sizeof(alpha));
-    memset(&alphas, 0, sizeof(alphas));
     memset(&mode, 0, sizeof(mode));
-    colors[0] = 0x00ffffff;
-    colors[1] = 0x0000ffff;
-    alphas[3] = 0x80;
     width = 0;
     height = 0;
     xoffset = 0;
@@ -3896,9 +3889,9 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
 
         return colorb;
     }
-    // usual color
-//	if(mode[i]==0)
-    return (colors[i] | alphas[i] << 24);
+    // Only the body can mix a solid layer with a gradient or image.
+    ASSERT(i == 0 || i == 1);
+    return solid[i];
 }
 #endif
 
