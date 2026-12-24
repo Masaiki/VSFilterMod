@@ -23,6 +23,7 @@
 #include "..\dsutil\text.h"
 #include <afxdlgs.h>
 #include <atlpath.h>
+#include <cmath>
 #include <limits>
 #include "resource.h"
 #include "..\subtitles\VobSubFile.h"
@@ -208,8 +209,13 @@ CSRIAPI void csri_render(csri_inst *inst, struct csri_frame *frame, double time)
     }
     spd.vidrect = inst->video_rect;
 
+    // Truncating a fraction of a tick can put an exact cue boundary in the previous millisecond.
+    const double ticks = time * 10000000.0;
+    if(!std::isfinite(ticks) || ticks < double(INT64_MIN) || ticks >= double(INT64_MAX))
+        return;
+
     CRect rendered_bbox(0, 0, 0, 0);
-    inst->rts->Render(spd, (REFERENCE_TIME)(time * 10000000), arbitrary_framerate, rendered_bbox);
+    inst->rts->Render(spd, std::llround(ticks), arbitrary_framerate, rendered_bbox);
 }
 
 
