@@ -32,12 +32,9 @@ class MOD_MOVEVC
 {
 public:
     // movevc
-    bool enable;
     CSize size;
     CPoint pos;
 
-    //CSize canvas;	// canvas size
-    CSize spd;		// output canvas size
     CPoint curpos;  // output origin point
     int hfull;		// full height
     byte* alphamask;
@@ -45,7 +42,7 @@ public:
 
     MOD_MOVEVC();
 
-    byte GetAlphaValue(int wx, int wy);
+    byte GetAlphaValue(int column, int rowsRemaining) const;
     void clear();
 };
 #endif

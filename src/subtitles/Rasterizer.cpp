@@ -1814,7 +1814,7 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #ifdef _VSMOD // patch m006. moveable vector clip
     mod_vc.hfull = h;
     mod_vc.curpos = CPoint(x, y);
-    mod_vc.alphamask = pAlphaMask + spd.w * y + x;
+    mod_vc.alphamask = pAlphaMask;
 #endif
 
     // fill rasterize info
@@ -2166,44 +2166,24 @@ MOD_MOVEVC::MOD_MOVEVC()
 
 void MOD_MOVEVC::clear()
 {
-    enable = false;
     size = CSize(0, 0);
     pos = CPoint(0, 0);
-//	canvas = CSize(0,0);
-    spd = CSize(0, 0);
     curpos = CPoint(0, 0);
     hfull = 0;
     alphamask = NULL;
     isInverse = false;
 }
 
-byte MOD_MOVEVC::GetAlphaValue(int wx, int wy)
+byte MOD_MOVEVC::GetAlphaValue(int column, int rowsRemaining) const
 {
-    byte alpham;
-    if(!enable)
-    {
-//		return 0xFF;
-        return alphamask[wx+((hfull-wy)*spd.cx)];
-    }
+    // Drawing loops decrement h before sampling. Translate the current pixel
+    // back into the full source mask, including its first row and column.
+    const int x = curpos.x + column - pos.x;
+    const int y = curpos.y + (hfull - 1 - rowsRemaining) - pos.y;
+    if(x < 0 || x >= size.cx || y < 0 || y >= size.cy)
+        return isInverse ? 0x40 : 0;
 
-    int xInCanvas = wx - pos.x + curpos.x;
-    int yInCanvas = -pos.y + (hfull - wy) + curpos.y;
-
-    //check if the point is in canvas, in case of crash
-    if (xInCanvas < 0 || xInCanvas >= spd.cx)
-        alpham = isInverse ? 0x40 : 0; // assume content outside canvas is visible when using iclip. mask is 6 bit
-    else if (yInCanvas < 0 || yInCanvas >= spd.cy)
-        alpham = isInverse ? 0x40 : 0;
-    else
-    {
-        if ((wx - pos.x) < -curpos.x + 1) alpham = 0;
-        else if ((wx - pos.x) > spd.cx - 1) alpham = 0; //canvas.cx
-        else if ((hfull - wy - pos.y) < -curpos.y + 1) alpham = 0;
-        else if ((hfull - wy - pos.y) > spd.cy - 1) alpham = 0;
-        else alpham = alphamask[wx - pos.x - pos.y*spd.cx + ((hfull - wy)*spd.cx)];
-    }
-
-    return alpham;
+    return alphamask[size_t(y) * size.cx + x];
 }
 #endif
 

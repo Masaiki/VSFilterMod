@@ -21,6 +21,7 @@
 
 #include "stdafx.h"
 #include <cmath>
+#include <utility>
 #include <math.h>
 #include <time.h>
 #include "RTS.h"
@@ -2668,8 +2669,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     }
                     if(params.GetCount() == 6)
                     {
-                        e->t[0] = (int)(sub->m_scalex * wcstod(params[4], NULL));
-                        e->t[1] = (int)(sub->m_scaley * wcstod(params[5], NULL));
+                        e->t[0] = (int)wcstod(params[4], NULL);
+                        e->t[1] = (int)wcstod(params[5], NULL);
                     }
                     sub->m_effects[EF_VECTCLP] = e;
                 }
@@ -2724,8 +2725,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     }
                     if(params.GetCount() == 6)
                     {
-                        e->t[0] = (int)(sub->m_scalex * wcstod(params[4], NULL) * 8);
-                        e->t[1] = (int)(sub->m_scaley * wcstod(params[5], NULL) * 8);
+                        e->t[0] = (int)wcstod(params[4], NULL);
+                        e->t[1] = (int)wcstod(params[5], NULL);
                     }
                     sub->m_effects[EF_ORG] = e;
                 }
@@ -3320,6 +3321,32 @@ static int lscomp(const void* ls1, const void* ls2)
     return(ret);
 }
 
+#ifdef _VSMOD
+// Moving origins and vector clips use different coordinate units but share
+// the same event-relative millisecond timeline.
+static CPoint InterpolatePosition(const Effect& effect, int time, int duration)
+{
+    const CPoint start(effect.param[0], effect.param[1]);
+    const CPoint end(effect.param[2], effect.param[3]);
+    int t1 = effect.t[0], t2 = effect.t[1];
+    if(t2 < t1) std::swap(t1, t2);
+    if(t2 <= 0)
+    {
+        t1 = 0;
+        t2 = duration;
+    }
+    if(time <= t1 || t1 == t2) return start;
+    if(time >= t2) return end;
+
+    const double t = (double(time) - t1) / (double(t2) - t1);
+    // Interpolating identical coordinates can truncate a stationary axis one unit low.
+    auto interpolate = [t](int a, int b) {
+        return a == b ? a : int((1.0 - t) * a + t * b);
+    };
+    return CPoint(interpolate(start.x, end.x), interpolate(start.y, end.y));
+}
+#endif
+
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
 {
     CRect bbox2(0, 0, 0, 0);
@@ -3400,8 +3427,6 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
 #ifdef _VSMOD // patch m006. moveable vector clip
         MOD_MOVEVC mod_vc;
-        mod_vc.spd = CSize(spd.w, spd.h);
-        //mod_vc.alphamask = pAlphaMask;
         mod_vc.size = s->m_pClipper ? s->m_pClipper->m_size : CSize(0, 0);
 #endif
 
@@ -3514,7 +3539,6 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
                     }
 
                     if(m_time <= t1) p = p1;
-                    else if(p1 == p2) p = p1;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
                     else if(t1 < m_time && m_time < t2)
                     {
                         double t = (double)(m_time - t1) / (t2 - t1);
@@ -3547,7 +3571,6 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
                     }
 
                     if(m_time <= t1) p = p1;
-                    else if(p1 == p2) p = p1;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
                     else if(t1 < m_time && m_time < t2)
                     {
                         double t = (double)(m_time - t1) / (t2 - t1);
@@ -3570,33 +3593,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             case EF_ORG: // {\org(x=param[0], y=param[1])}
             {
 #ifdef _VSMOD // patch f003. moving \org for some karaoke effects
-                CPoint orgA(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
-                CPoint orgB(s->m_effects[k]->param[2], s->m_effects[k]->param[3]);
-                int to1 = s->m_effects[k]->t[0];
-                int to2 = s->m_effects[k]->t[1];
-
-                if(to2 < to1)
-                {
-                    int to = to1;
-                    to1 = to2;
-                    to2 = to;
-                }
-
-                if(to1 <= 0 && to2 <= 0)
-                {
-                    to1 = 0;
-                    to2 = m_delay;
-                }
-
-                if(m_time <= to1) org2 = orgA;
-                else if(to1 == to2) org2 = orgA;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
-                else if(to1 < m_time && m_time < to2)
-                {
-                    double t = 1.0 * (m_time - to1) / (to2 - to1);
-                    org2.x = (int)((1 - t) * orgA.x + t * orgB.x);
-                    org2.y = (int)((1 - t) * orgA.y + t * orgB.y);
-                }
-                else org2 = orgB;
+                org2 = InterpolatePosition(*s->m_effects[k], m_time, m_delay);
 #else
                 org2 = CPoint(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
 #endif
@@ -3668,41 +3665,13 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
                 fPosOverride = true;
             }
-#ifdef _VSMOD // patch m006. moveable vector clip
-            case EF_VECTCLP:
-            {
-                CPoint vcpos1(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
-                CPoint vcpos2(s->m_effects[k]->param[2], s->m_effects[k]->param[3]);
-                int to1 = s->m_effects[k]->t[0];
-                int to2 = s->m_effects[k]->t[1];
-
-                if(to2 < to1)
-                {
-                    int to = to1;
-                    to1 = to2;
-                    to2 = to;
-                }
-
-                if(to1 <= 0 && to2 <= 0)
-                {
-                    to1 = 0;
-                    to2 = m_delay;
-                }
-
-                if(m_time <= to1) mod_vc.pos = vcpos1;
-                else if(to1 == to2) mod_vc.pos = vcpos1;  // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
-                else if(to1 < m_time && m_time < to2)
-                {
-                    double t = 1.0 * (m_time - to1) / (to2 - to1);
-                    mod_vc.pos.x = (int)((1 - t) * vcpos1.x + t * vcpos2.x);
-                    mod_vc.pos.y = (int)((1 - t) * vcpos1.y + t * vcpos2.y);
-                }
-                else mod_vc.pos = vcpos2;
-                mod_vc.enable = true;
-                mod_vc.isInverse = s->m_pClipper ? s->m_pClipper->m_inverse : false;
-            }
-#endif
             break;
+#ifdef _VSMOD
+            case EF_VECTCLP:
+                mod_vc.pos = InterpolatePosition(*s->m_effects[k], m_time, m_delay);
+                mod_vc.isInverse = s->m_pClipper && s->m_pClipper->m_inverse;
+                break;
+#endif
             default:
                 break;
             }
