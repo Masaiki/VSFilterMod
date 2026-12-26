@@ -3600,9 +3600,6 @@ MOD_PNGIMAGE::MOD_PNGIMAGE()
     yoffset = 0;
 
     pointer = NULL;
-
-    // rasterizer
-    alpha = 0xFF;
 }
 
 // read embedded graphics
@@ -3882,9 +3879,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
             b = (((dst21[2] * (8 - subpixx) + dst22[2] * subpixx) >> 3) * (subpixy) + ((b * (8 - subpixx) + dst12[2] * subpixx) >> 3) * (8 - subpixy)) >> 3;
             a = (b_images[i].bpp == 4) ? (((dst21[3] * (8 - subpixx) + dst22[3] * subpixx) >> 3) * (subpixy) + ((a * (8 - subpixx) + dst12[3] * subpixx) >> 3) * (8 - subpixy)) >> 3 : 0xFF;
         }
-        // alpha fix
-#define div_255_fast(x) (((x) + 1 + (((x) + 1) >> 8)) >> 8)
-        BYTE al = div_255_fast(div_255_fast(a * b_images[i].alpha) * (0xff - fadalpha));
+        const DWORD al = a * (solid[i] >> 24) / 255;
         colorb = al << 24 | r << 16 | g << 8 | b;
 
         return colorb;

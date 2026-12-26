@@ -27,6 +27,9 @@ Rendering changes since 990ae2b
 * The karaoke sweep (`\kf` and `\K`) follows the transformed path. Adding
   blur or an outline keeps the divider in place. A clipped syllable keeps
   its secondary color until the divider reaches the visible part.
+* `\pos(60,80,4)` now matches `\pos(60,80)\z4`.
+* Image fills use the current layer opacity, including fades. Loading a PNG
+  before or after setting the layer alpha gives the same result.
 * Inline `\fscx` and `\fscy` keep fractional percentages, including targets
   inside `\t`. Use integer values to retain the previous truncation.
 

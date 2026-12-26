@@ -59,7 +59,6 @@ public:
 
     int		bpp;
 
-    BYTE	alpha;
     png_byte color_type;
     png_byte bit_depth;
 
@@ -86,7 +85,7 @@ public:
     int		mode[4];
 
 // for renderer
-    DWORD solid[2]; // Packed primary and secondary colors for mixed karaoke fills.
+    DWORD solid[4]; // Packed layer colors with final opacity, including fades.
     int		height;
     int		width;
     int		xoffset;

@@ -2082,7 +2082,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                              ? (BYTE)CalcAnimation(al, style.alpha[i], fAnimate)
                              : org.alpha[i];
 #ifdef _VSMOD // patch m004. gradient colors
-            style.mod_grad.b_images[i].alpha = 255 - style.alpha[i];
             if(!fAnimate)
             {
                 //style.mod_grad.mode[i] = 0;
@@ -2234,7 +2233,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                         style.mod_grad.alpha[i][j] = !p.IsEmpty()
                                                      ? al
                                                      : org.mod_grad.alpha[i][j];
-                        style.mod_grad.b_images[i].alpha = 255 - al;
                     }
                 }
                 else if(style.mod_grad.mode[i] != 0)
@@ -2244,7 +2242,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                         style.mod_grad.alpha[i][j] = !p.IsEmpty()
                                                      ? (((int)CalcAnimation(al, style.mod_grad.alpha[i][j], fAnimate)))
                                                      : org.alpha[i];
-                        style.mod_grad.b_images[i].alpha = 255 - style.alpha[i];
                     }
                 }
 #endif
@@ -2743,11 +2740,17 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"pos")
         {
-            if(params.GetCount() == 2 && !sub->m_effects[EF_MOVE])
+#ifdef _VSMOD
+            const bool hasDepth = params.GetCount() == 3;
+#else
+            const bool hasDepth = false;
+#endif
+            if((params.GetCount() == 2 || hasDepth) && !sub->m_effects[EF_MOVE])
             {
                 if(Effect* e = DNew Effect)
                 {
 #ifdef _VSMOD // patch m005. add some move types
+                    if(hasDepth) style.mod_z = wcstod(params[2], NULL) * 80;
                     e->param[0] = 0; // usual move
                     e->param[1] = e->param[3] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
                     e->param[2] = e->param[4] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
@@ -2760,20 +2763,6 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     sub->m_effects[EF_MOVE] = e;
                 }
             }
-#ifdef _VSMOD // patch m002. Z-coord
-            else if(params.GetCount() == 3 && !sub->m_effects[EF_MOVE])
-            {
-                if(Effect* e = DNew Effect)
-                {
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
-                    e->t[0] = e->t[1] = 0;
-
-                    sub->m_effects[EF_MOVE] = e;
-                    style.mod_z = wcstod(params[2], NULL) * 80;
-                }
-            }
-#endif
         }
         else if(cmd == L"p")
         {
