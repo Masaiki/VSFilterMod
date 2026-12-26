@@ -24,6 +24,11 @@ Rendering changes since 990ae2b
   effect no longer moves its own clipping or fade mask.
 * CSRI rounds timestamps to the nearest 100 ns tick so a cue is visible
   at its start and hidden at its end.
+* The karaoke sweep (`\kf` and `\K`) follows the transformed path. Adding
+  blur or an outline keeps the divider in place. A clipped syllable keeps
+  its secondary color until the divider reaches the visible part.
+* Inline `\fscx` and `\fscy` keep fractional percentages, including targets
+  inside `\t`. Use integer values to retain the previous truncation.
 
 Knowing Issues
 =====

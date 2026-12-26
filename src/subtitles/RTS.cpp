@@ -1208,18 +1208,6 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
             else t = 1.0;
         }
 
-        if(t >= 1)
-        {
-            sw[1] = 0xFFFFFFF;
-        }
-
-        // move dividerpoint
-        int bluradjust = 0;
-        if(w->m_style.fGaussianBlur > 0)
-            bluradjust += (int)(w->m_style.fGaussianBlur * 3 * 8 + 0.5) | 1;
-        if(w->m_style.fBlur)
-            bluradjust += 8;
-        double tx = w->m_style.fontAngleZ;
         sw[4] = sw[2];
         sw[5] = 0x00ffffff;
 
@@ -1236,7 +1224,12 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
 
         w->Paint(CPoint(x, y), org);
 
-        sw[3] = (int)(w->m_style.outlineWidthX + t * w->getOverlayWidth() + t * bluradjust) >> 3;
+        if(t >= 1)
+            sw[1] = 0xFFFFFFFF; // Include the entire halo once the syllable is complete.
+        else if(w->m_ktype == 1 && time >= w->m_kstart)
+            sw[3] = w->GetKaraokeDivider(t);
+        else
+            sw[3] = static_cast<int>(w->m_style.outlineWidthX) >> 3;
 
 #ifdef _VSMOD // patch m004. gradient colors
         bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc);
@@ -2444,14 +2437,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"fscx")
         {
-            double n = CalcAnimation(wcstol(p, NULL, 10), style.fontScaleX, fAnimate);
+            double n = CalcAnimation(wcstod(p, NULL), style.fontScaleX, fAnimate);
             style.fontScaleX = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
                                    : org.fontScaleX;
         }
         else if(cmd == L"fscy")
         {
-            double n = CalcAnimation(wcstol(p, NULL, 10), style.fontScaleY, fAnimate);
+            double n = CalcAnimation(wcstod(p, NULL), style.fontScaleY, fAnimate);
             style.fontScaleY = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
                                    : org.fontScaleY;

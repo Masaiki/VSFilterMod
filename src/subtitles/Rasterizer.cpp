@@ -37,9 +37,12 @@
 #define _IMPL_MIN _MIN
 #endif
 
-int Rasterizer::getOverlayWidth()
+int Rasterizer::GetKaraokeDivider(double progress) const
 {
-    return mOverlayWidth * 8;
+    // Scan conversion includes both endpoints. Padding moves the origin
+    // inside the bitmap but must not lengthen the sweep over the path.
+    if (!mOverlayWidth) return 0;
+    return (mPathOffsetX - mOffsetX + static_cast<int>(progress * (mWidth - 1))) >> 3;
 }
 
 Rasterizer::Rasterizer() : mpPathTypes(NULL), mpPathPoints(NULL), mPathPoints(0), mpOverlayBuffer(NULL)
@@ -1014,10 +1017,7 @@ void Rasterizer::Draw_noAlpha_sp_Body_0(RasterizerNfo& rnfo)
 
     byte* s = rnfo.s;
     DWORD* dst = rnfo.dst;
-    // xo is the offset (usually negative) we have moved into the image
-    // So if we have passed the switchpoint (?) switch to another colour
-    // (So switchpts stores both colours *and* coordinates?)
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1038,7 +1038,7 @@ void Rasterizer::Draw_noAlpha_sp_noBody_0(RasterizerNfo& rnfo)
     byte* src = rnfo.src;
     DWORD* dst = rnfo.dst;
 
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1095,7 +1095,7 @@ void Rasterizer::Draw_Alpha_spFF_noBody_0(RasterizerNfo& rnfo)
     byte* src = rnfo.src;
     DWORD* dst = rnfo.dst;
 
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1124,8 +1124,6 @@ void Rasterizer::Draw_Alpha_sp_Body_0(RasterizerNfo& rnfo)
     byte* am = rnfo.am;
 #endif
     int h = rnfo.h;
-    int color = rnfo.color;
-
 
     byte* s = rnfo.s;
     DWORD* dst = rnfo.dst;
@@ -1133,6 +1131,7 @@ void Rasterizer::Draw_Alpha_sp_Body_0(RasterizerNfo& rnfo)
     {
         for(int wt = 0; wt < rnfo.w; ++wt)
         {
+            const DWORD color = wt < rnfo.primaryWidth ? rnfo.color : rnfo.sw[2];
 #ifdef _VSMOD // patch m006. moveable vector clip
             pixmix2(&dst[wt], color, s[wt*2], mod_vc.GetAlphaValue(wt, h));
         }
@@ -1159,7 +1158,7 @@ void Rasterizer::Draw_Alpha_sp_noBody_0(RasterizerNfo& rnfo)
 
     byte* src = rnfo.src;
     DWORD* dst = rnfo.dst;
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1235,10 +1234,7 @@ void Rasterizer::Draw_noAlpha_sp_Body_sse2(RasterizerNfo& rnfo)
 
     byte* s = rnfo.s;
     DWORD* dst = rnfo.dst;
-    // xo is the offset (usually negative) we have moved into the image
-    // So if we have passed the switchpoint (?) switch to another colour
-    // (So switchpts stores both colours *and* coordinates?)
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1259,7 +1255,7 @@ void Rasterizer::Draw_noAlpha_sp_noBody_sse2(RasterizerNfo& rnfo)
 
     byte* src = rnfo.src;
     DWORD* dst = rnfo.dst;
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1344,7 +1340,7 @@ void Rasterizer::Draw_Alpha_sp_Body_sse2(RasterizerNfo& rnfo)
     byte* s = rnfo.s;
     DWORD* dst = rnfo.dst;
 
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1379,7 +1375,7 @@ void Rasterizer::Draw_Alpha_sp_noBody_sse2(RasterizerNfo& rnfo)
     byte* src = rnfo.src;
     DWORD* dst = rnfo.dst;
 
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     int color2 = rnfo.sw[2];
     while(h--)
     {
@@ -1453,7 +1449,7 @@ void Rasterizer::Draw_Grad_noAlpha_sp_Body_0(RasterizerNfo& rnfo)
     int h = rnfo.h;
     int w = rnfo.w;
 
-    int gran = max(rnfo.sw[3] + 1 - rnfo.xo, 0);
+    const int gran = rnfo.primaryWidth;
     while(h--)
     {
         for(int wt = 0; wt < gran; ++wt)
@@ -1476,7 +1472,7 @@ void Rasterizer::Draw_Grad_noAlpha_sp_noBody_0(RasterizerNfo& rnfo)
     int h = rnfo.h;
     int w = rnfo.w;
 
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     while(h--)
     {
         for(int wt = 0; wt < gran; ++wt)
@@ -1534,7 +1530,7 @@ void Rasterizer::Draw_Grad_Alpha_sp_Body_0(RasterizerNfo& rnfo)
     MOD_GRADIENT mod_grad = rnfo.mod_grad;
     MOD_MOVEVC mod_vc = rnfo.mod_vc;
 
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     byte* s = rnfo.s;
     DWORD* dst = rnfo.dst;
 
@@ -1558,7 +1554,7 @@ void Rasterizer::Draw_Grad_Alpha_sp_noBody_0(RasterizerNfo& rnfo)
     MOD_GRADIENT mod_grad = rnfo.mod_grad;
     MOD_MOVEVC mod_vc = rnfo.mod_vc;
 
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     byte* src = rnfo.src;
     DWORD* dst = rnfo.dst;
 
@@ -1628,7 +1624,7 @@ void Rasterizer::Draw_Grad_noAlpha_sp_Body_sse2(RasterizerNfo& rnfo)
 
     int h = rnfo.h;
     int w = rnfo.w;
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     while(h--)
     {
         for(int wt = 0; wt < gran; ++wt)
@@ -1650,7 +1646,7 @@ void Rasterizer::Draw_Grad_noAlpha_sp_noBody_sse2(RasterizerNfo& rnfo)
 
     int h = rnfo.h;
     int w = rnfo.w;
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     while(h--)
     {
         for(int wt = 0; wt < gran; ++wt)
@@ -1715,7 +1711,7 @@ void Rasterizer::Draw_Grad_Alpha_sp_Body_sse2(RasterizerNfo& rnfo)
 
     int h = rnfo.h;
     int w = rnfo.w;
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     while(h--)
     {
         for(int wt = 0; wt < gran; ++wt)
@@ -1738,7 +1734,7 @@ void Rasterizer::Draw_Grad_Alpha_sp_noBody_sse2(RasterizerNfo& rnfo)
 
     int h = rnfo.h;
     int w = rnfo.w;
-    int gran = min(rnfo.sw[3] + 1 - rnfo.xo, rnfo.w);
+    const int gran = rnfo.primaryWidth;
     while(h--)
     {
         for(int wt = 0; wt < gran; ++wt)
@@ -1827,8 +1823,10 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 
     rnfo.w = w;
     rnfo.h = h;
-    rnfo.xo = xo;
-    rnfo.yo = yo;
+    // Convert the inclusive divider to a width within the clipped span.
+    // Subtract in signed coordinates when the sweep is still left of the clip.
+    rnfo.primaryWidth = switchpts[1] == 0xFFFFFFFF ? w
+        : min(w, max(0, static_cast<int>(switchpts[3]) + 1 - xo));
     rnfo.overlayp = mOverlayWidth;
     rnfo.pitch = spd.pitch;
     rnfo.spdw = spd.w;
@@ -2198,7 +2196,7 @@ RasterizerNfo::RasterizerNfo()
     pitch = 0;
     color = 0;
 
-    xo = 0;
+    primaryWidth = 0;
 
     sw = NULL;
     s = NULL;
