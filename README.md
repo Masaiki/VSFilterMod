@@ -39,8 +39,15 @@ Scripts that worked around earlier rounding may need adjustments.
   Direct BGR32 rounds each layer once with a denominator of 255.
   White at `\1a&H80&` over gray 128 now gives 191. Reverse karaoke
   respects the primary and secondary paints, including images.
-* Flat paths skip perspective division. Only paths with depth use
-  the script-scaled focal length.
+* Perspective uses a camera distance of 312.5 layout pixels. Equivalent
+  `\p1` and `\p2` drawings, text and opaque boxes share that distance.
+  Flat paths skip perspective division. The `\z` and `\rndz` tags still
+  contribute depth.
+* Set both `LayoutResX` and `LayoutResY` in `[Script Info]` to specify
+  the layout canvas. Missing or invalid pairs use the video dimensions.
+  `PlayResX` and `PlayResY` still define the script coordinates. Projection,
+  blur and unscaled borders and shadows use layout pixels. Scaling to
+  the output can differ on the two axes.
 * Image offsets animate before truncation to whole pixels. Omitting
   the target offsets in `\t` animates back to (0,0). PNG alpha and
   layer opacity multiply with nearest-integer rounding. Relative PNG
