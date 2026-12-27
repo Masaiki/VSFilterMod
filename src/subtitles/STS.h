@@ -61,6 +61,8 @@ public:
 
     png_byte color_type;
     png_byte bit_depth;
+    bool opaque = true;
+    bool transparent = false;
 
     png_bytep*	pointer;
 

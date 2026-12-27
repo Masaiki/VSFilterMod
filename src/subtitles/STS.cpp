@@ -3699,6 +3699,19 @@ bool MOD_PNGIMAGE::processData(png_structp png_ptr)
     }
 
     png_read_image(png_ptr, pointer);
+    // Classify once so outlines and shadows use the effective fill.
+    opaque = true;
+    transparent = bpp == 4;
+    if(bpp == 4)
+    {
+        for(int y = 0; y < height && (opaque || transparent); ++y)
+            for(int x = 0; x < width && (opaque || transparent); ++x)
+            {
+                const BYTE alpha = pointer[y][4 * x + 3];
+                opaque &= alpha == 255;
+                transparent &= alpha == 0;
+            }
+    }
     png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
     return true;
 }
@@ -3803,6 +3816,11 @@ void MOD_GRADIENT::BeginGradient(int layer, COLORREF solidColor, BYTE solidAlpha
 
 bool MOD_GRADIENT::HasUniformAlpha(int layer, BYTE solidAlpha, BYTE expected) const
 {
+    if(mode[layer] == 2)
+    {
+        if(solidAlpha == 255 || b_images[layer].transparent) return expected == 255;
+        return b_images[layer].opaque && solidAlpha == expected;
+    }
     if(mode[layer] != 1) return solidAlpha == expected;
     const BYTE* a = alpha[layer];
     return a[0] == expected && a[1] == expected && a[2] == expected && a[3] == expected;
@@ -3852,41 +3870,21 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i)
         while(ty > b_images[i].height - 1) ty -= b_images[i].height;
         while(tx < 0) tx += b_images[i].width;
         while(ty < 0) ty += b_images[i].height;
-        // now tx and ty are valid array indexes
-        // rows are inverted last,...,n,...,1,0
-        bool nlastpixx = (tx > 0);
-        bool nlastpixy = (ty < b_images[i].height - 1);
-        BYTE* dst11 = b_images[i].pointer[b_images[i].height - 1 - ty] + tx * b_images[i].bpp;
-        BYTE* dst12 = (nlastpixx) ? b_images[i].pointer[b_images[i].height - 1 - ty] + (tx - 1) * b_images[i].bpp : NULL;
-        BYTE* dst21 = (nlastpixy) ? b_images[i].pointer[b_images[i].height - ty - 2] + tx * b_images[i].bpp : NULL;
-        BYTE* dst22 = (nlastpixx && nlastpixy) ? b_images[i].pointer[b_images[i].height - ty - 2] + (tx - 1) * b_images[i].bpp : NULL;
-        BYTE r = dst11[0];
-        BYTE g = dst11[1];
-        BYTE b = dst11[2];
-        BYTE a = (b_images[i].bpp == 4) ? dst11[3] : 0xFF;
-        // subpixel positioning
-        if(nlastpixx && !nlastpixy) // last row
-        {
-            r = (r * (8 - subpixx) + dst12[0] * subpixx) >> 3;
-            g = (g * (8 - subpixx) + dst12[1] * subpixx) >> 3;
-            b = (b * (8 - subpixx) + dst12[2] * subpixx) >> 3;
-            a = (b_images[i].bpp == 4) ? (a * (8 - subpixx) + dst12[3] * subpixx) >> 3 : 0xFF;
-        }
-        else if(nlastpixy && !nlastpixx) // last col
-        {
-            r = (r * (subpixy) + dst21[0] * (8 - subpixy)) >> 3;
-            g = (g * (subpixy) + dst21[1] * (8 - subpixy)) >> 3;
-            b = (b * (subpixy) + dst21[2] * (8 - subpixy)) >> 3;
-            a = (b_images[i].bpp == 4) ? (a * (subpixy) + dst21[3] * (8 - subpixy)) >> 3 : 0xFF;
-        }
-        else if(nlastpixy && nlastpixx)
-        {
-            // T.T
-            r = (((dst21[0] * (8 - subpixx) + dst22[0] * subpixx) >> 3) * (subpixy) + ((r * (8 - subpixx) + dst12[0] * subpixx) >> 3) * (8 - subpixy)) >> 3;
-            g = (((dst21[1] * (8 - subpixx) + dst22[1] * subpixx) >> 3) * (subpixy) + ((g * (8 - subpixx) + dst12[1] * subpixx) >> 3) * (8 - subpixy)) >> 3;
-            b = (((dst21[2] * (8 - subpixx) + dst22[2] * subpixx) >> 3) * (subpixy) + ((b * (8 - subpixx) + dst12[2] * subpixx) >> 3) * (8 - subpixy)) >> 3;
-            a = (b_images[i].bpp == 4) ? (((dst21[3] * (8 - subpixx) + dst22[3] * subpixx) >> 3) * (subpixy) + ((a * (8 - subpixx) + dst12[3] * subpixx) >> 3) * (8 - subpixy)) >> 3 : 0xFF;
-        }
+        // Rows are stored top down. Clamp missing neighbours to the current pixel.
+        const auto& image = b_images[i];
+        const int row = image.height - 1 - ty;
+        const int above = row > 0 ? row - 1 : row;
+        const int left = tx > 0 ? tx - 1 : tx;
+        auto sample = [&](int channel) {
+            auto horizontal = [&](int y) {
+                const BYTE* pixels = image.pointer[y];
+                return (pixels[tx * image.bpp + channel] * (8 - subpixx)
+                    + pixels[left * image.bpp + channel] * subpixx) >> 3;
+            };
+            return (horizontal(row) * (8 - subpixy) + horizontal(above) * subpixy) >> 3;
+        };
+        const int r = sample(0), g = sample(1), b = sample(2);
+        const int a = image.bpp == 4 ? sample(3) : 255;
         const DWORD al = CombineOpacity(a, solid[i] >> 24);
         colorb = al << 24 | r << 16 | g << 8 | b;
 

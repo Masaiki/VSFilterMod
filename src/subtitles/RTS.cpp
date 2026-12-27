@@ -2193,6 +2193,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #ifdef _VSMOD
         else if(imageTag)
         {
+            // Image selection is discrete. Only offsets interpolate.
+            if(fAnimate && m_time < m_animStart) continue;
             const int i = cmd[0] - '1';
             if(p.IsEmpty() || !ResolveImage(p, style.mod_grad.b_images[i])) continue;
             style.mod_grad.mode[i] = 2;
