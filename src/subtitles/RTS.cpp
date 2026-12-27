@@ -130,6 +130,29 @@ bool CWord::Append(CWord* w)
     return(true);
 }
 
+CPoint CWord::ShadowOffset() const
+{
+    return CPoint(int(m_style.shadowDepthX * m_target.x + 0.5),
+                  int(m_style.shadowDepthY * m_target.y + 0.5));
+}
+
+CPoint CWord::PaintPosition(CPoint p, int ascent, int alpha, REFERENCE_TIME rt, bool shadow)
+{
+    p.y += ascent - m_ascent;
+#ifdef _VSMOD
+    p.y -= int(m_style.mod_verticalSpace);
+    p += m_style.mod_jitter.getOffset(rt, m_jitterPeriod);
+#endif
+    p = m_target.Apply(p);
+    if (shadow) p += ShadowOffset();
+#ifdef _VSMOD
+    m_style.mod_grad.subpixx = p.x & 7;
+    m_style.mod_grad.subpixy = p.y & 7;
+    m_style.mod_grad.fadalpha = alpha;
+#endif
+    return p;
+}
+
 void CWord::Paint(CPoint p, CPoint org, bool shadow)
 {
     if(!m_str) return;
@@ -138,7 +161,7 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
     // origins can change it even when the layout and subpixel offset match.
     CPoint relative(org - p);
     if(!shadow)
-        relative.Offset(-(int)(m_style.shadowDepthX + 0.5), -(int)(m_style.shadowDepthY + 0.5));
+        relative -= ShadowOffset();
 
     const bool rebuild = !m_fDrawn || relative != m_relativeOrigin;
     if(rebuild)
@@ -147,12 +170,18 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
         if(!CreatePath()) return;
 
         Transform(CPoint(relative.x * 8, relative.y * 8));
+        if (m_snapClip) {
+            for (size_t i = 0; i < mPathPoints; ++i) {
+                mpPathPoints[i].x = (mpPathPoints[i].x + 32) & ~63;
+                mpPathPoints[i].y = (mpPathPoints[i].y + 32) & ~63;
+            }
+        }
 
         if(!ScanConvert()) return;
 
         if(m_style.borderStyle == 0 && (m_style.outlineWidthX + m_style.outlineWidthY > 0))
         {
-            if(!CreateWidenedRegion((int)(m_style.outlineWidthX + 0.5), (int)(m_style.outlineWidthY + 0.5))) return;
+            if(!CreateWidenedRegion(int(m_style.outlineWidthX * m_target.x + 0.5), int(m_style.outlineWidthY * m_target.y + 0.5))) return;
         }
         else if(m_style.borderStyle == 1)
         {
@@ -161,7 +190,7 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
     }
     if(rebuild || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
-        m_fDrawn = Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur);
+        m_fDrawn = Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur, m_target.x, m_target.y);
         // Retry without padding or blur scratch space, keeping the same path.
         if(!m_fDrawn && (m_style.fBlur > 0 || m_style.fGaussianBlur > 0))
             m_fDrawn = Rasterize(p.x & 7, p.y & 7, 0, 0);
@@ -213,7 +242,7 @@ void CWord::Transform(CPoint org)
 #ifdef _VSMOD
     // A round trip through the projection moves negative coordinates even
     // for an identity matrix. Keep the original 1/64-pixel points instead.
-    if (scalex == 1 && scaley == 1 &&
+    if (scalex == 1 && scaley == 1 && m_target.x == 1 && m_target.y == 1 &&
         !m_style.fontAngleX && !m_style.fontAngleY && !m_style.fontAngleZ &&
         !m_style.fontShiftX && !m_style.fontShiftY && !m_style.mod_z &&
         !m_style.mod_fontOrient && !m_style.mod_distort.enabled &&
@@ -260,8 +289,10 @@ void CWord::Transform(CPoint org)
         __m128 __xshift = _mm_set_ps1(m_style.fontShiftX);
         __m128 __yshift = _mm_set_ps1(m_style.fontShiftY);
 
-        __m128 __xorg = _mm_set_ps1(org.x);
-        __m128 __yorg = _mm_set_ps1(org.y);
+        const __m128 origin_x = _mm_set1_ps(float(org.x / m_target.x));
+        const __m128 scale_x = _mm_set1_ps(float(m_target.x));
+        const __m128 origin_y = _mm_set1_ps(float(org.y / m_target.y));
+        const __m128 scale_y = _mm_set1_ps(float(m_target.y));
 
         __m128 __xscale = _mm_set_ps1(scalex);
         __m128 __yscale = _mm_set_ps1(scaley);
@@ -421,7 +452,7 @@ void CWord::Transform(CPoint org)
                 __tmpx = __pointx;
             }
             __tmpx = _mm_mul_ps(__tmpx, __xscale);
-            __tmpx = _mm_sub_ps(__tmpx, __xorg);
+            __tmpx = _mm_sub_ps(__tmpx, origin_x);
 
             __m128 __tmpy;
             if(m_style.fontShiftY!=0)
@@ -434,7 +465,7 @@ void CWord::Transform(CPoint org)
                 __tmpy = __pointy;
             }
             __tmpy = _mm_mul_ps(__tmpy, __yscale);
-            __tmpy = _mm_sub_ps(__tmpy, __yorg);
+            __tmpy = _mm_sub_ps(__tmpy, origin_y);
 
             // rotate
             __m128 __xx = _mm_mul_ps(__tmpx, __caz);
@@ -466,8 +497,8 @@ void CWord::Transform(CPoint org)
                 __pointy = _mm_div_ps(_mm_mul_ps(__pointy, distance), denominator);
             }
 
-            __pointx = _mm_add_ps(__pointx, __xorg);
-            __pointy = _mm_add_ps(__pointy, __yorg);
+            __pointx = _mm_add_ps(_mm_mul_ps(__pointx, scale_x), _mm_set1_ps(float(org.x)));
+            __pointy = _mm_add_ps(_mm_mul_ps(__pointy, scale_y), _mm_set1_ps(float(org.y)));
 
             __m128 __05 = _mm_set_ps1(0.5);
 
@@ -551,8 +582,8 @@ void CWord::Transform(CPoint org)
             z = 0;
 #endif
             double _x = x;
-            x = scalex * (x + m_style.fontShiftX * y) - org.x;
-            y = scaley * (y + m_style.fontShiftY * _x) - org.y;
+            x = scalex * (x + m_style.fontShiftX * y) - org.x / m_target.x;
+            y = scaley * (y + m_style.fontShiftY * _x) - org.y / m_target.y;
 
             xx = x * caz + y * saz;
             yy = -(x * saz - y * caz);
@@ -570,8 +601,8 @@ void CWord::Transform(CPoint org)
             x = perspective ? xx * focal / denominator : xx;
             y = perspective ? yy * focal / denominator : yy;
 
-            mpPathPoints[i].x = (LONG)(x + org.x + 0.5);
-            mpPathPoints[i].y = (LONG)(y + org.y + 0.5);
+            mpPathPoints[i].x = (LONG)(x * m_target.x + org.x + 0.5);
+            mpPathPoints[i].y = (LONG)(y * m_target.y + org.y + 0.5);
         }
     }
 }
@@ -601,6 +632,7 @@ bool CWord::CreateOpaqueBox()
                -w, m_ascent + m_descent + h);
 
     m_pOpaqueBox = DNew CPolygon(style, str, 0, 0, 0, 1.0 / 8, 1.0 / 8, 0);
+    m_pOpaqueBox->m_target = m_target;
     m_pOpaqueBox->isOpaqueBox = true;
 
     return(!!m_pOpaqueBox);
@@ -749,6 +781,7 @@ CWord* CPolygon::Copy()
 #ifdef _VSMOD
     copy->m_jitterPeriod = m_jitterPeriod;
 #endif
+    copy->m_target = m_target;
     return copy;
 }
 
@@ -950,7 +983,7 @@ bool CPolygon::CreatePath()
 
 // CClipper
 
-CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse)
+CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse, OutputScale target)
     : CPolygon(STSStyle(), str, 0, 0, 0, scalex, scaley, 0)
 {
     m_size.cx = m_size.cy = 0;
@@ -960,6 +993,8 @@ CClipper::CClipper(CStringW str, CSize size, double scalex, double scaley, bool 
 
     m_size = size;
     m_inverse = inverse;
+    m_target = target;
+    m_snapClip = target.x != 1 || target.y != 1;
 
     memset(m_pAlphaMask, 0, size.cx * size.cy);
 
@@ -1015,7 +1050,7 @@ CClipper::~CClipper()
 
 CWord* CClipper::Copy()
 {
-    return(DNew CClipper(m_str, m_size, m_scalex, m_scaley, m_inverse));
+    return(DNew CClipper(m_str, m_size, m_scalex, m_scaley, m_inverse, m_target));
 }
 
 bool CClipper::Append(CWord* w)
@@ -1092,6 +1127,9 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
 CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha)
 #endif
 {
+#ifndef _VSMOD
+    const REFERENCE_TIME rt = 0;
+#endif
     CRect bbox(0, 0, 0, 0);
 
     POSITION pos = GetHeadPosition();
@@ -1103,37 +1141,22 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
 
         if(w->m_style.shadowDepthX != 0 || w->m_style.shadowDepthY != 0)
         {
-            int x = p.x + (int)(w->m_style.shadowDepthX + 0.5);
-#ifdef _VSMOD // patch m001. Vertical fontspacing
-            int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent + (int)(w->m_style.shadowDepthY + 0.5);
-#else
-            int y = p.y + m_ascent - w->m_ascent + (int)(w->m_style.shadowDepthY + 0.5);
-#endif
+            const CPoint posOut = w->PaintPosition(p, m_ascent, alpha, rt, true);
             DWORD a = 0xff - w->m_style.alpha[3];
             if(alpha > 0) a = MulDiv(a, 0xff - alpha, 0xff);
             COLORREF shadow = revcolor(w->m_style.colors[3]) | (a << 24);
             DWORD sw[6] = {shadow, -1};
 
-#ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt, w->m_jitterPeriod);
-            x += mod_jitter.x;
-            y += mod_jitter.y;
-            // patch m010. png background
-            // subpixel positioning
-            w->m_style.mod_grad.subpixx = x & 7;
-            w->m_style.mod_grad.subpixy = y & 7;
-            w->m_style.mod_grad.fadalpha = alpha;
-#endif
-            w->Paint(CPoint(x, y), org, true);
+            w->Paint(posOut, w->m_target.Apply(org), true);
 
             if(w->m_style.borderStyle == 0)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw,
                                 w->m_ktype > 0 || !w->m_style.mod_grad.HasUniformAlpha(0, w->m_style.alpha[0], 0xff),
                                 (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart), 3, w->m_style.mod_grad, mod_vc);
 #else
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw,
                                 w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
                                 (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart));
 #endif
@@ -1141,9 +1164,9 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 3, w->m_style.mod_grad, mod_vc);
+                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, true, false, 3, w->m_style.mod_grad, mod_vc);
 #else
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
+                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, true, false);
 #endif
             }
         }
@@ -1160,6 +1183,9 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
 CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha)
 #endif
 {
+#ifndef _VSMOD
+    const REFERENCE_TIME rt = 0;
+#endif
     CRect bbox(0, 0, 0, 0);
 
     POSITION pos = GetHeadPosition();
@@ -1171,46 +1197,30 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
 
         if(w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0 && !(w->m_ktype == 2 && time < w->m_kstart))
         {
-            int x = p.x;
-#ifdef _VSMOD // patch m001. Vertical fontspacing
-            int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent;
-#else
-            int y = p.y + m_ascent - w->m_ascent;
-#endif
+            const CPoint posOut = w->PaintPosition(p, m_ascent, alpha, rt);
             DWORD aoutline = w->m_style.alpha[2];
             if(alpha > 0) aoutline += MulDiv(alpha, 0xff - w->m_style.alpha[2], 0xff);
             COLORREF outline = revcolor(w->m_style.colors[2]) | ((0xff - aoutline) << 24);
             DWORD sw[6] = {outline, -1};
 
-#ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt, w->m_jitterPeriod);
-            x += mod_jitter.x;
-            y += mod_jitter.y;
-            // patch m010. png background
-            // subpixel positioning
-            w->m_style.mod_grad.subpixx = x & 7;
-            w->m_style.mod_grad.subpixy = y & 7;
-            w->m_style.mod_grad.fadalpha = alpha;
-#endif
-
-            w->Paint(CPoint(x, y), org);
+            w->Paint(posOut, w->m_target.Apply(org));
 
             if(w->m_style.borderStyle == 0)
             {
 #ifdef _VSMOD // patch m004. gradient colors
                 const bool opaque = !alpha && w->m_style.mod_grad.HasUniformAlpha(0, w->m_style.alpha[0], 0)
                     && w->m_style.mod_grad.HasUniformAlpha(1, w->m_style.alpha[1], 0);
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, opaque, true, 2, w->m_style.mod_grad, mod_vc);
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, opaque, true, 2, w->m_style.mod_grad, mod_vc);
 #else
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true);
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true);
 #endif
             }
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 2, w->m_style.mod_grad, mod_vc);
+                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, true, false, 2, w->m_style.mod_grad, mod_vc);
 #else
-                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
+                bbox |= w->m_pOpaqueBox->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, true, false);
 #endif
             }
         }
@@ -1227,6 +1237,9 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
 CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoint p, CPoint org, int time, int alpha)
 #endif
 {
+#ifndef _VSMOD
+    const REFERENCE_TIME rt = 0;
+#endif
     CRect bbox(0, 0, 0, 0);
 
     POSITION pos = GetHeadPosition();
@@ -1236,12 +1249,7 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 
-        int x = p.x;
-#ifdef _VSMOD // patch m001. Vertical fontspacing
-        int y = p.y - w->m_style.mod_verticalSpace + m_ascent - w->m_ascent;
-#else
-        int y = p.y + m_ascent - w->m_ascent;
-#endif
+        const CPoint posOut = w->PaintPosition(p, m_ascent, alpha, rt);
         // colors
 
         DWORD aprimary = w->m_style.alpha[0];
@@ -1292,30 +1300,19 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         sw[4] = sw[2];
         sw[5] = 0x00ffffff;
 
-#ifdef _VSMOD // patch m011. jitter
-        CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt, w->m_jitterPeriod);
-        x += mod_jitter.x;
-        y += mod_jitter.y;
-        // patch m010. png background
-        // subpixel positioning
-        w->m_style.mod_grad.subpixx = x & 7;
-        w->m_style.mod_grad.subpixy = y & 7;
-        w->m_style.mod_grad.fadalpha = alpha;
-#endif
-
-        w->Paint(CPoint(x, y), org);
+        w->Paint(posOut, w->m_target.Apply(org));
 
         if(t >= 1)
             sw[1] = 0xFFFFFFFF; // Include the entire halo once the syllable is complete.
         else if(w->m_ktype == 1 && time >= w->m_kstart)
             sw[3] = w->GetKaraokeDivider(t);
         else
-            sw[3] = static_cast<int>(w->m_style.outlineWidthX) >> 3;
+            sw[3] = static_cast<int>(w->m_style.outlineWidthX * w->m_target.x) >> 3;
 
 #ifdef _VSMOD // patch m004. gradient colors
-        bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false, 0, w->m_style.mod_grad, mod_vc);
+        bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, true, false, 0, w->m_style.mod_grad, mod_vc);
 #else
-        bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, true, false);
+        bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw, true, false);
 #endif
         p.x += w->m_width;
     }
@@ -1495,14 +1492,12 @@ CLine* CSubtitle::GetNextLine(POSITION& pos, int maxwidth)
     return(ret);
 }
 
-void CSubtitle::CreateClippers(CSize size)
+void CSubtitle::CreateClippers(CSize size, OutputScale target)
 {
-    size.cx >>= 3;
-    size.cy >>= 3;
-
     if(m_effects[EF_BANNER] && m_effects[EF_BANNER]->param[2])
     {
-        int width = m_effects[EF_BANNER]->param[2];
+        int width = int(m_effects[EF_BANNER]->param[2] * target.x);
+        if (width <= 0) return;
 
         int w = size.cx, h = size.cy;
 
@@ -1540,7 +1535,8 @@ void CSubtitle::CreateClippers(CSize size)
     }
     else if(m_effects[EF_SCROLL] && m_effects[EF_SCROLL]->param[4])
     {
-        int height = m_effects[EF_SCROLL]->param[4];
+        int height = int(m_effects[EF_SCROLL]->param[4] * target.y);
+        if (height <= 0) return;
 
         int w = size.cx, h = size.cy;
 
@@ -1554,7 +1550,7 @@ void CSubtitle::CreateClippers(CSize size)
 
         int da = (64 << 8) / height;
         int a = 0;
-        int k = m_effects[EF_SCROLL]->param[0] >> 3;
+        int k = int(m_effects[EF_SCROLL]->param[0] * target.y) >> 3;
         int l = k + height;
         if(k < 0)
         {
@@ -1581,7 +1577,7 @@ void CSubtitle::CreateClippers(CSize size)
 
         da = -(64 << 8) / height;
         a = 0x40 << 8;
-        l = m_effects[EF_SCROLL]->param[1] >> 3;
+        l = int(m_effects[EF_SCROLL]->param[1] * target.y) >> 3;
         k = l - height;
         if(k < 0)
         {
@@ -1809,14 +1805,18 @@ void CRenderedTextSubtitle::OnChanged()
 
 bool CRenderedTextSubtitle::Init(CSize size, CRect vidrect)
 {
+    if (size.cx <= 0 || size.cy <= 0) return false;
+    const CSize layout = HasLayoutRes() ? m_layoutRes : size;
+    const CSize layout8(layout.cx * 8, layout.cy * 8);
+    const CRect video(MulDiv(vidrect.left, layout8.cx, size.cx), MulDiv(vidrect.top, layout8.cy, size.cy),
+                      MulDiv(vidrect.right, layout8.cx, size.cx), MulDiv(vidrect.bottom, layout8.cy, size.cy));
+    if (size == m_outputSize && layout8 == m_size && video == m_vidrect) return true;
+
     Deinit();
-
-    m_size = CSize(size.cx * 8, size.cy * 8);
-    m_vidrect = CRect(vidrect.left * 8, vidrect.top * 8, vidrect.right * 8, vidrect.bottom * 8);
-
-    m_sla.Empty();
-
-    return(true);
+    m_outputSize = size;
+    m_size = layout8;
+    m_vidrect = video;
+    return true;
 }
 
 void CRenderedTextSubtitle::Deinit()
@@ -1835,6 +1835,7 @@ void CRenderedTextSubtitle::Deinit()
     m_sla.Empty();
 
     m_size = CSize(0, 0);
+    m_outputSize = CSize(0, 0);
     m_vidrect.SetRectEmpty();
 }
 
@@ -1908,6 +1909,7 @@ void CRenderedTextSubtitle::AddWord(CSubtitle* sub, CWord* word)
         word->m_jitterPeriod = static_cast<REFERENCE_TIME>(round(ticks));
 #endif
     // An explicit syllable may have zero duration, just like a continuation.
+    word->m_target = TargetScale();
     word->m_startsSyllable = m_pendingSyllable;
     m_pendingSyllable = false;
     sub->m_words.AddTail(word);
@@ -2289,12 +2291,12 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             if(params.GetCount() == 1 && !sub->m_pClipper)
             {
-                sub->m_pClipper = DNew CClipper(params[0], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex, sub->m_scaley, invert);
+                sub->m_pClipper = DNew CClipper(params[0], m_outputSize, sub->m_scalex, sub->m_scaley, invert, TargetScale());
             }
             else if(params.GetCount() == 2 && !sub->m_pClipper)
             {
                 int scale = max(wcstol(p, NULL, 10), 1);
-                sub->m_pClipper = DNew CClipper(params[1], CSize(m_size.cx >> 3, m_size.cy >> 3), sub->m_scalex / (1 << (scale - 1)), sub->m_scaley / (1 << (scale - 1)), invert);
+                sub->m_pClipper = DNew CClipper(params[1], m_outputSize, sub->m_scalex / (1 << (scale - 1)), sub->m_scaley / (1 << (scale - 1)), invert, TargetScale());
             }
             else if(params.GetCount() == 4)
             {
@@ -2999,31 +3001,26 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         // find the appropriate embedded style
         GetStyle(entry, stss);
     }
-    if(m_ePARCompensationType == EPCTUpscale)
+    // Explicit layout already accounts for the output pixel aspect ratio.
+    if (!HasLayoutRes() && stss.fontScaleX == stss.fontScaleY && m_dPARCompensation != 1.0)
     {
-        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
+        switch(m_ePARCompensationType)
         {
+        case EPCTUpscale:
             if(m_dPARCompensation < 1.0)
                 stss.fontScaleY /= m_dPARCompensation;
             else
                 stss.fontScaleX *= m_dPARCompensation;
-        }
-    }
-    else if(m_ePARCompensationType == EPCTDownscale)
-    {
-        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
-        {
+            break;
+        case EPCTDownscale:
             if(m_dPARCompensation < 1.0)
                 stss.fontScaleX *= m_dPARCompensation;
             else
                 stss.fontScaleY /= m_dPARCompensation;
-        }
-    }
-    else if(m_ePARCompensationType == EPCTAccurateSize)
-    {
-        if(stss.fontScaleX / stss.fontScaleY == 1.0 && m_dPARCompensation != 1.0)
-        {
+            break;
+        case EPCTAccurateSize:
             stss.fontScaleX *= m_dPARCompensation;
+            break;
         }
     }
 
@@ -3168,7 +3165,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         marginRect.bottom += m_size.cy - m_vidrect.bottom;
     }
 
-    sub->CreateClippers(m_size);
+    sub->CreateClippers(m_outputSize, TargetScale());
 
     sub->MakeLines(m_size, marginRect);
 
@@ -3284,7 +3281,8 @@ struct ModMotionSample
     }
 };
 
-static CPoint InterpolatePosition(const Effect& effect, int time, int duration, double scaleX, double scaleY)
+static CPoint InterpolatePosition(const Effect& effect, int time, int duration, double scaleX, double scaleY,
+                                  OutputScale target = {})
 {
     int start = effect.t[0], end = effect.t[1];
     if(end < start) std::swap(start, end);
@@ -3294,7 +3292,7 @@ static CPoint InterpolatePosition(const Effect& effect, int time, int duration, 
         end = duration;
     }
     const ModPoint point = ModMotionSample{time, start, end}.Position(effect.motion);
-    return CPoint(int(point.x * scaleX), int(point.y * scaleY));
+    return CPoint(int(point.x * scaleX * target.x), int(point.y * scaleY * target.y));
 }
 #pragma float_control(pop)
 #endif
@@ -3303,8 +3301,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 {
     CRect bbox2(0, 0, 0, 0);
 
-    if(m_size != CSize(spd.w * 8, spd.h * 8) || m_vidrect != CRect(spd.vidrect.left * 8, spd.vidrect.top * 8, spd.vidrect.right * 8, spd.vidrect.bottom * 8))
-        Init(CSize(spd.w, spd.h), spd.vidrect);
+    if (!Init(CSize(spd.w, spd.h), spd.vidrect)) return E_INVALIDARG;
+    const OutputScale target = TargetScale();
 
     int t = (int)(rt / 10000);
 
@@ -3365,8 +3363,9 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
 #ifdef _VSMOD
         const auto& clip = s->m_clip;
-        CRect clipRect(int(floor(clip.left)), int(floor(clip.top)),
-                       int(floor(clip.right)), int(floor(clip.bottom)));
+        const auto outputX = [&](double x) { return int(floor(x * spd.w / (m_size.cx >> 3))); };
+        const auto outputY = [&](double y) { return int(floor(y * spd.h / (m_size.cy >> 3))); };
+        CRect clipRect(outputX(clip.left), outputY(clip.top), outputX(clip.right), outputY(clip.bottom));
         clipRect &= CRect(0, 0, spd.w, spd.h);
 #else
         CRect clipRect = s->m_clip;
@@ -3489,7 +3488,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
                 r.right = r.left + spaceNeeded.cx;
 
-                clipRect &= CRect(left >> 3, clipRect.top, right >> 3, clipRect.bottom);
+                clipRect &= CRect(int((left >> 3) * target.x), clipRect.top, int((right >> 3) * target.x), clipRect.bottom);
 
                 fPosOverride = true;
             }
@@ -3510,6 +3509,8 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
                                          cr.top += m_vidrect.top >> 3,
                                                    cr.bottom += m_vidrect.top >> 3;
 
+                cr.top = int(cr.top * target.y);
+                cr.bottom = int(cr.bottom * target.y);
                 clipRect &= cr;
 
                 fPosOverride = true;
@@ -3517,7 +3518,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             break;
 #ifdef _VSMOD
             case EF_VECTCLP:
-                mod_vc.pos = InterpolatePosition(*s->m_effects[k], m_time, m_delay, s->m_scalex, s->m_scaley);
+                mod_vc.pos = InterpolatePosition(*s->m_effects[k], m_time, m_delay, s->m_scalex, s->m_scaley, target);
                 mod_vc.isInverse = s->m_pClipper && s->m_pClipper->m_inverse;
                 break;
 #endif

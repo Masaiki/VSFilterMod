@@ -35,6 +35,13 @@ public:
 
 class CPolygon;
 
+// Positions stay in layout space until the word is painted.
+struct OutputScale {
+    double x = 1.0, y = 1.0;
+
+    CPoint Apply(CPoint p) const { return CPoint(int(p.x * x), int(p.y * y)); }
+};
+
 class CWord : public Rasterizer
 {
     bool m_fDrawn;
@@ -42,11 +49,13 @@ class CWord : public Rasterizer
     CPoint m_relativeOrigin;
 
     void Transform(CPoint org);
+    CPoint ShadowOffset() const;
 
     bool CreateOpaqueBox();
 
 protected:
     CStringW m_str;
+    bool m_snapClip = false;
 
     virtual bool CreatePath() = 0;
 
@@ -54,6 +63,8 @@ public:
     bool m_fWhiteSpaceChar, m_fLineBreak;
 
     STSStyle m_style;
+    OutputScale m_target;
+    CPoint PaintPosition(CPoint p, int ascent, int alpha, REFERENCE_TIME rt, bool shadow = false);
 #ifdef _VSMOD
     // A word can outlive the parser. Keep 64-bit ticks outside the public STSStyle ABI.
     REFERENCE_TIME m_jitterPeriod = 1;
@@ -120,7 +131,7 @@ private:
     virtual bool Append(CWord* w);
 
 public:
-    CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse);
+    CClipper(CStringW str, CSize size, double scalex, double scaley, bool inverse, OutputScale target = {});
     virtual ~CClipper();
 
     CSize m_size;
@@ -231,7 +242,7 @@ public:
     virtual ~CSubtitle();
     virtual void Empty();
 
-    void CreateClippers(CSize size);
+    void CreateClippers(CSize size, OutputScale target);
 
     void MakeLines(CSize size, CRect marginRect);
 };
@@ -260,8 +271,10 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
 
     CScreenLayoutAllocator m_sla;
 
-    CSize m_size;
+    CSize m_size; // layout in eighths of a pixel
     CRect m_vidrect;
+    CSize m_outputSize{0, 0};
+    OutputScale TargetScale() const { return {8.0 * m_outputSize.cx / m_size.cx, 8.0 * m_outputSize.cy / m_size.cy}; }
 
     // temp variables, used when parsing the script
     int m_time, m_delay;
@@ -316,7 +329,7 @@ public:
     }
 
 public:
-    bool Init(CSize size, CRect vidrect); // will call Deinit()
+    bool Init(CSize size, CRect vidrect);
     void Deinit();
 
     DECLARE_IUNKNOWN

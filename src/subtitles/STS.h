@@ -273,6 +273,8 @@ public:
     CString m_path;
 
     CSize m_dstScreenSize;
+    CSize m_layoutRes;
+    bool HasLayoutRes() const { return m_layoutRes.cx > 0 && m_layoutRes.cy > 0; }
     int m_defaultWrapStyle;
     int m_collisions;
     bool m_fScaledBAS;

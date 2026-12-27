@@ -665,16 +665,11 @@ float GaussianSample(const Sample* src, int length, int stride, int center,
     return _mm_cvtss_f32(sum);
 }
 
-bool GaussianBlur(BYTE* plane, int pitch, int width, int height,
-                  int radius, int edge_pad, double sigma)
+std::unique_ptr<GaussianTap[]> GaussianTaps(int radius, double sigma)
 {
     const int count = 2 * radius + 1;
-    const int expanded_width = width + 2 * radius;
-    if (expanded_width > INT_MAX / int(sizeof(float)) / height) return false;
     std::unique_ptr<GaussianTap[]> taps(new (std::nothrow) GaussianTap[count]);
-    std::unique_ptr<float[]> horizontal(new (std::nothrow) float[expanded_width * height]);
-    if (!taps || !horizontal) return false;
-
+    if (!taps) return nullptr;
     taps[radius] = {0, 1.0f};
     const double exp_a = exp(-1 / (sigma * sigma * 2));
     double weight = 1.0;
@@ -696,18 +691,34 @@ bool GaussianBlur(BYTE* plane, int pitch, int width, int height,
         for (int i = 0; i + 2 < count; i += 4) std::swap(taps[i + 1], taps[i + 2]);
     }
 
-    BYTE* dst = plane + edge_pad * pitch + 2 * edge_pad;
-    const BYTE* src = dst + radius * pitch + 2 * radius;
+    return taps;
+}
+
+bool GaussianBlur(BYTE* plane, int pitch, int width, int height,
+                  CSize radius, CSize edge, double sigmaX, double sigmaY)
+{
+    const int expanded_width = width + 2 * radius.cx;
+    if (expanded_width > INT_MAX / int(sizeof(float)) / height) return false;
+    std::unique_ptr<float[]> horizontal(new (std::nothrow) float[expanded_width * height]);
+    auto taps = GaussianTaps(radius.cx, sigmaX);
+    if (!taps || !horizontal) return false;
+
+    BYTE* dst = plane + edge.cy * pitch + 2 * edge.cx;
+    const BYTE* src = dst + radius.cy * pitch + 2 * radius.cx;
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < expanded_width; ++x) {
             horizontal[y * expanded_width + x] = GaussianSample(src + y * pitch, width, 2,
-                x - radius, taps.get(), count);
+                x - radius.cx, taps.get(), 2 * radius.cx + 1);
         }
     }
-    for (int y = 0; y < height + 2 * radius; ++y) {
+    if (sigmaX != sigmaY) {
+        taps = GaussianTaps(radius.cy, sigmaY);
+        if (!taps) return false;
+    }
+    for (int y = 0; y < height + 2 * radius.cy; ++y) {
         for (int x = 0; x < expanded_width; ++x) {
             const float value = GaussianSample(horizontal.get() + x, height, expanded_width,
-                y - radius, taps.get(), count);
+                y - radius.cy, taps.get(), 2 * radius.cy + 1);
             // xy uses round-to-even in complete SIMD blocks and half-up in the tail.
             dst[y * pitch + 2 * x] = x < (expanded_width & ~15)
                 ? static_cast<BYTE>(_mm_cvtss_si32(_mm_set_ss(value)))
@@ -774,7 +785,8 @@ bool EdgeBlur(BYTE* plane, int pitch, int width, int height, float strength)
 }
 }
 
-bool Rasterizer::Rasterize(int xsub, int ysub, float fBlur, double fGaussianBlur)
+bool Rasterizer::Rasterize(int xsub, int ysub, float fBlur, double fGaussianBlur,
+                           double scaleX, double scaleY)
 {
     _TrashOverlay();
 
@@ -786,40 +798,44 @@ bool Rasterizer::Rasterize(int xsub, int ysub, float fBlur, double fGaussianBlur
 
     const bool has_outline = !mWideOutline.empty();
     const int64_t outline_pad = has_outline ? (int64_t(mWideBorder) + 7) & ~7LL : 0;
-    int gaussian_radius = 0;
+    CSize radius(0, 0), edge(0, 0);
+    const double sigmaX = fGaussianBlur * scaleX, sigmaY = fGaussianBlur * scaleY;
     if (fGaussianBlur > (fBlur > 0 ? 0.0 : 0.333333f)) {
-        const double kernel_width = ceil(fGaussianBlur * 3);
-        if (!(kernel_width <= INT_MAX / 8)) return false;
-        gaussian_radius = static_cast<int>(kernel_width) / 2;
+        const double x = ceil(sigmaX * 3), y = ceil(sigmaY * 3);
+        if (!(x <= INT_MAX / 8 && y <= INT_MAX / 8)) return false;
+        radius = CSize(int(x) / 2, int(y) / 2);
     }
-    int edge_pad = 0;
     if (fBlur > 0) {
-        if (!(fBlur < double(INT_MAX))) return false;
-        edge_pad = static_cast<int>(std::sqrt(fBlur * 0.25f) + 0.5);
+        const float r = std::sqrt(fBlur * 0.25f);
+        const double x = float(scaleX) * r + 0.5, y = float(scaleY) * r + 0.5;
+        fBlur *= 0.5f * (float(scaleX) + float(scaleY));
+        if (!(x <= INT_MAX / 16 && y <= INT_MAX / 16 && fBlur < double(INT_MAX))) return false;
+        edge = CSize(int(x), int(y));
     }
 
     // The spans can be rasterized with the final combined padding. Gaussian
     // filtering still sees the original raster and guard row, before be padding.
     const int64_t raster_width = mWidth + 2 * outline_pad + xsub;
     const int64_t raster_height = mHeight + 2 * outline_pad;
-    const int blur_pad = gaussian_radius + edge_pad;
-    const int64_t padding = outline_pad + 8LL * blur_pad;
-    if (padding < 0 || raster_width + 16LL * blur_pad > INT_MAX ||
-        raster_height + 16LL * blur_pad > INT_MAX ||
-        mPathOffsetX - padding - xsub < INT_MIN ||
-        mPathOffsetY - padding - ysub < INT_MIN) return false;
+    const CSize blur_pad = radius + edge;
+    const int64_t padX = outline_pad + 8LL * blur_pad.cx;
+    const int64_t padY = outline_pad + 8LL * blur_pad.cy;
+    if (padX < 0 || padY < 0 || raster_width + 16LL * blur_pad.cx > INT_MAX ||
+        raster_height + 16LL * blur_pad.cy > INT_MAX ||
+        mPathOffsetX - padX - xsub < INT_MIN ||
+        mPathOffsetY - padY - ysub < INT_MIN) return false;
     const int source_width = static_cast<int>((raster_width + 7) >> 3) + 1;
     const int source_height = static_cast<int>((raster_height + 14) >> 3) + 1;
-    const int width = source_width + 2 * blur_pad;
-    const int height = source_height + 2 * blur_pad;
+    const int width = source_width + 2 * blur_pad.cx;
+    const int height = source_height + 2 * blur_pad.cy;
     // Draw and blur address the interleaved plane with signed int offsets.
     if (width > INT_MAX / 2 / height) return false;
     const int pitch = 2 * width;
     std::unique_ptr<byte[]> buffer(new (std::nothrow) byte[pitch * height]());
     if (!buffer) return false;
 
-    xsub += static_cast<int>(padding);
-    ysub += static_cast<int>(padding);
+    xsub += static_cast<int>(padX);
+    ysub += static_cast<int>(padY);
 
     // Are we doing a border?
 
@@ -862,8 +878,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, float fBlur, double fGaussianBlur
     }
 
     byte* plane = buffer.get() + (has_outline ? 1 : 0);
-    if (gaussian_radius && !GaussianBlur(plane, pitch, source_width, source_height,
-                                         gaussian_radius, edge_pad, fGaussianBlur)) return false;
+    if ((radius.cx || radius.cy) &&
+        !GaussianBlur(plane, pitch, source_width, source_height, radius, edge, sigmaX, sigmaY)) return false;
     if (fBlur > 0 && !EdgeBlur(plane, pitch, width, height, fBlur)) return false;
 
     mOffsetX = mPathOffsetX - xsub;
