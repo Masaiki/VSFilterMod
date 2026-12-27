@@ -3575,7 +3575,7 @@ bool MOD_RANDOM::operator == (MOD_RANDOM& mr)
 {
     return (X == mr.X
             && Y == mr.Y
-            && Z == mr.X
+            && Z == mr.Z
             && Seed == mr.Seed);
 }
 
@@ -3925,16 +3925,15 @@ MOD_JITTER::MOD_JITTER()
 
 bool MOD_JITTER::operator == (MOD_JITTER& mj)
 {
-    return(seed == mj.seed
+    return(enabled == mj.enabled && seed == mj.seed
            && offset == mj.offset
            && period == mj.period);
 }
 
-CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt)
+CPoint MOD_JITTER::getOffset(REFERENCE_TIME rt, REFERENCE_TIME periodTicks)
 {
     if(!enabled) return CPoint(0, 0);
-    if(period == 0) period = 1;
-    int rseed = (seed + rt / period) * 100;
+    const unsigned rseed = static_cast<unsigned>(seed + rt / periodTicks) * 100u;
 
     srand(rseed);
     int xamp = (offset.left + offset.right);

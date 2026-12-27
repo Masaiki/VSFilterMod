@@ -37,6 +37,19 @@ static long revcolor(long c)
 
 //////////////////////////////////////////////////////////////////////////////////////////////
 
+#ifdef _VSMOD
+// GDI measures and draws in tenths of a degree. Reduce full turns only
+// after interpolation and truncation so the animated endpoints stay intact.
+static int GdiOrientation(double degrees)
+{
+    if (!(fabs(degrees) <= INT_MAX / 10.0)) return 0;
+    const int tenths = static_cast<int>(degrees * 10) % 3600;
+    if (tenths > 1800) return tenths - 3600;
+    if (tenths <= -1800) return tenths + 3600;
+    return tenths;
+}
+#endif
+
 // CMyFont
 
 CMyFont::CMyFont(STSStyle& style)
@@ -84,8 +97,13 @@ CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     }
 
     CMyFont font(m_style);
+#ifdef _VSMOD
+    m_ascent = static_cast<int>(font.m_ascent * m_style.fontScaleY / 100);
+    m_descent = static_cast<int>(font.m_descent * m_style.fontScaleY / 100);
+#else
     m_ascent = (int)(m_style.fontScaleY / 100 * font.m_ascent);
     m_descent = (int)(m_style.fontScaleY / 100 * font.m_descent);
+#endif
     m_width = 0;
 }
 
@@ -97,6 +115,9 @@ CWord::~CWord()
 bool CWord::Append(CWord* w)
 {
     if(!(m_style == w->m_style)
+#ifdef _VSMOD
+       || m_jitterPeriod != w->m_jitterPeriod
+#endif
        || m_fLineBreak || w->m_fLineBreak
        || w->m_kstart != w->m_kend || m_ktype != w->m_ktype) return(false);
 
@@ -155,6 +176,30 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
 
 #ifdef _VSMOD
 #include <emmintrin.h>
+
+static constexpr double ModPi = 3.14159265358979323846;
+
+struct ModRotation
+{
+    double cosine, sine;
+};
+
+static ModRotation ModRotationAt(double degrees)
+{
+    // Reduce only the sampled angle. Animation endpoints can span many turns.
+    if (degrees > 180.0 || degrees < -180.0) {
+        degrees = fmod(degrees, 360.0);
+        if (degrees > 180.0) degrees -= 360.0;
+        if (degrees < -180.0) degrees += 360.0;
+    }
+    // Exact quarter turns keep a stationary axis on its subpixel boundary.
+    if (degrees == 0) return {1.0, 0.0};
+    if (fabs(degrees) == 90.0) return {0.0, degrees < 0 ? -1.0 : 1.0};
+    if (fabs(degrees) == 180.0) return {-1.0, 0.0};
+    const double angle = degrees * (ModPi / 180.0);
+    return {cos(angle), sin(angle)};
+}
+
 #endif
 
 void CWord::Transform(CPoint org)
@@ -562,7 +607,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
     HFONT hOldFont = SelectFont(g_hDC, font);
 
 #ifdef _VSMOD // patch m007. symbol rotating
-    double t = (double)m_style.mod_fontOrient * 3.1415926 / 1800;
+    const auto orientation = ModRotationAt(m_style.mod_fontOrient / 10.0);
 #endif
     if(m_style.fontSpacing || (long)GetVersion() < 0)
     {
@@ -578,7 +623,7 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
                 return;
             }
 #ifdef _VSMOD // patch m007. symbol rotating
-            m_width += (int)(extent.cx * abs(cos(t)) + extent.cy * abs(sin(t)) + m_style.fontSpacing);
+            m_width += (int)(extent.cx * fabs(orientation.cosine) + extent.cy * fabs(orientation.sine) + m_style.fontSpacing);
 #else
             m_width += extent.cx + (int)m_style.fontSpacing;
 #endif
@@ -595,13 +640,18 @@ CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, dou
             return;
         }
 #ifdef _VSMOD // patch m007. symbol rotating
-        m_width += (int)(extent.cx * abs(cos(t)) + extent.cy * abs(sin(t)));
+        m_width += (int)(extent.cx * fabs(orientation.cosine) + extent.cy * fabs(orientation.sine));
 #else
         m_width += extent.cx;
 #endif
     }
 
+#ifdef _VSMOD
+    // Multiplying first keeps half-steps exact (e.g. width 3120 at 115%).
+    m_width = static_cast<int>(m_width * m_style.fontScaleX / 100 + 4) >> 3;
+#else
     m_width = (int)(m_style.fontScaleX / 100 * m_width + 4) >> 3;
+#endif
 
     SelectFont(g_hDC, hOldFont);
 }
@@ -681,7 +731,11 @@ CPolygon::~CPolygon()
 
 CWord* CPolygon::Copy()
 {
-    return(DNew CPolygon(m_style, m_str, m_ktype, m_kstart, m_kend, m_scalex, m_scaley, m_baseline));
+    auto* copy = DNew CPolygon(m_style, m_str, m_ktype, m_kstart, m_kend, m_scalex, m_scaley, m_baseline);
+#ifdef _VSMOD
+    copy->m_jitterPeriod = m_jitterPeriod;
+#endif
+    return copy;
 }
 
 bool CPolygon::Append(CWord* w)
@@ -1044,7 +1098,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             DWORD sw[6] = {shadow, -1};
 
 #ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt);
+            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt, w->m_jitterPeriod);
             x += mod_jitter.x;
             y += mod_jitter.y;
             // patch m010. png background
@@ -1112,7 +1166,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             DWORD sw[6] = {outline, -1};
 
 #ifdef _VSMOD // patch m011. jitter
-            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt);
+            CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt, w->m_jitterPeriod);
             x += mod_jitter.x;
             y += mod_jitter.y;
             // patch m010. png background
@@ -1212,7 +1266,7 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         sw[5] = 0x00ffffff;
 
 #ifdef _VSMOD // patch m011. jitter
-        CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt);
+        CPoint mod_jitter = w->m_style.mod_jitter.getOffset(rt, w->m_jitterPeriod);
         x += mod_jitter.x;
         y += mod_jitter.y;
         // patch m010. png background
@@ -1810,6 +1864,26 @@ void CRenderedTextSubtitle::ParseEffect(CSubtitle* sub, CString str)
     }
 }
 
+#ifdef _VSMOD
+// ASS uses centiseconds. Accumulate at the playback clock's 100 ns
+// resolution so decimal syllables share their fractional milliseconds.
+static REFERENCE_TIME KaraokeTicks(double centiseconds)
+{
+    return fabs(centiseconds) <= INT_MAX / 10.0 ? llround(centiseconds * 100000) : 0;
+}
+#endif
+
+void CRenderedTextSubtitle::AddWord(CSubtitle* sub, CWord* word)
+{
+#ifdef _VSMOD
+    const double ticks = m_modOverrides.jitterPeriod;
+    if(word->m_style.mod_jitter.enabled && ticks >= 1 && ticks < static_cast<double>(LLONG_MAX))
+        word->m_jitterPeriod = static_cast<REFERENCE_TIME>(round(ticks));
+#endif
+    sub->m_words.AddTail(word);
+    m_kstart = KaraokeEndMs();
+}
+
 void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& style)
 {
     if(!sub) return;
@@ -1818,54 +1892,29 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
     str.Replace(L"\\n", (sub->m_wrapStyle < 2 || sub->m_wrapStyle == 3) ? L" " : L"\n");
     str.Replace(L"\\h", L"\x00A0");
 
+    auto addText = [&](const CStringW& text) {
+        AddWord(sub, DNew CText(style, text, m_ktype, m_kstart, KaraokeEndMs(), sub->m_scalex, sub->m_scaley));
+    };
     for(size_t i = 0, j = 0, len = str.GetLength(); j <= len; j++)
     {
         WCHAR c = str[j];
-
         if(c != '\n' && c != ' ' && c != '\x00A0' && c != 0)
             continue;
 
-        if(i < j)
-        {
-            if(CWord* w = DNew CText(style, str.Mid(i, j - i), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
-            {
-                sub->m_words.AddTail(w);
-                m_kstart = m_kend;
-            }
-        }
-
-        if(c == '\n')
-        {
-            if(CWord* w = DNew CText(style, CStringW(), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
-            {
-                sub->m_words.AddTail(w);
-                m_kstart = m_kend;
-            }
-        }
-        else if(c == ' ' || c == '\x00A0')
-        {
-            if(CWord* w = DNew CText(style, CStringW(c), m_ktype, m_kstart, m_kend, sub->m_scalex, sub->m_scaley))
-            {
-                sub->m_words.AddTail(w);
-                m_kstart = m_kend;
-            }
-        }
-
+        if(i < j) addText(str.Mid(i, j - i));
+        if(c == '\n') addText(CStringW());
+        else if(c == ' ' || c == '\x00A0') addText(CStringW(c));
         i = j + 1;
     }
-
-    return;
 }
 
 void CRenderedTextSubtitle::ParsePolygon(CSubtitle* sub, CStringW str, STSStyle& style)
 {
     if(!sub || !str.GetLength() || !m_nPolygon) return;
 
-    if(CWord* w = DNew CPolygon(style, str, m_ktype, m_kstart, m_kend, sub->m_scalex / (1 << (m_nPolygon - 1)), sub->m_scaley / (1 << (m_nPolygon - 1)), m_polygonBaselineOffset))
-    {
-        sub->m_words.AddTail(w);
-        m_kstart = m_kend;
-    }
+    const int scale = 1 << (m_nPolygon - 1);
+    AddWord(sub, DNew CPolygon(style, str, m_ktype, m_kstart, KaraokeEndMs(),
+        sub->m_scalex / scale, sub->m_scaley / scale, m_polygonBaselineOffset));
 }
 
 COLORREF CRenderedTextSubtitle::AnimateColor(COLORREF dst, COLORREF src, bool animate)
@@ -1873,6 +1922,32 @@ COLORREF CRenderedTextSubtitle::AnimateColor(COLORREF dst, COLORREF src, bool an
     return (int(CalcAnimation(dst & 0x0000ff, src & 0x0000ff, animate)) & 0x0000ff)
          | (int(CalcAnimation(dst & 0x00ff00, src & 0x00ff00, animate)) & 0x00ff00)
          | (int(CalcAnimation(dst & 0xff0000, src & 0xff0000, animate)) & 0xff0000);
+}
+
+#ifdef _VSMOD
+void CRenderedTextSubtitle::ModOverrides::Reset(const STSStyle& style)
+{
+    blur = style.fBlur;
+    fontOrientation = style.mod_fontOrient / 10.0;
+    randomX = style.mod_rand.X;
+    randomY = style.mod_rand.Y;
+    randomZ = style.mod_rand.Z;
+    jitterLeft = style.mod_jitter.offset.left;
+    jitterRight = style.mod_jitter.offset.right;
+    jitterUp = style.mod_jitter.offset.top;
+    jitterDown = style.mod_jitter.offset.bottom;
+    jitterPeriod = style.mod_jitter.period;
+}
+#endif
+
+static double ParseTagNumber(LPCWSTR text)
+{
+    const double value = wcstod(text, NULL);
+#ifdef _VSMOD
+    // Match the zero returned for other invalid numbers before interpolation.
+    if(!_finite(value)) return 0;
+#endif
+    return value;
 }
 
 bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate)
@@ -2261,14 +2336,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"blur")
         {
-            double n = CalcAnimation(wcstod(p, NULL), style.fGaussianBlur, fAnimate);
+            double n = CalcAnimation(ParseTagNumber(p), style.fGaussianBlur, fAnimate);
             style.fGaussianBlur = !p.IsEmpty()
                                   ? (n < 0 ? 0 : n)
                                       : org.fGaussianBlur;
         }
         else if(cmd == L"bord")
         {
-            double dst = wcstod(p, NULL);
+            double dst = ParseTagNumber(p);
             double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
             style.outlineWidthX = !p.IsEmpty()
                                   ? (nx < 0 ? 0 : nx)
@@ -2280,10 +2355,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"be")
         {
+#ifdef _VSMOD
+            m_modOverrides.blur = p.IsEmpty() ? org.fBlur : CalcAnimation(ParseTagNumber(p), m_modOverrides.blur, fAnimate);
+#else
             int n = (int)(CalcAnimation(wcstol(p, NULL, 10), style.fBlur, fAnimate) + 0.5);
             style.fBlur = !p.IsEmpty()
                           ? n
                           : org.fBlur;
+#endif
         }
         else if(cmd == L"b")
         {
@@ -2341,10 +2420,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 for(int j = 0; j < 3; j++)
                 {
                     style.mod_distort.pointsx[j] = !p.IsEmpty()
-                                                   ? (CalcAnimation(wcstod(params[j*2], NULL), style.mod_distort.pointsx[j], fAnimate))
+                                                   ? (CalcAnimation(ParseTagNumber(params[j*2]), style.mod_distort.pointsx[j], fAnimate))
                                                    : org.mod_distort.pointsx[j];
                     style.mod_distort.pointsy[j] = !p.IsEmpty()
-                                                   ? (CalcAnimation(wcstod(params[j*2+1], NULL), style.mod_distort.pointsy[j], fAnimate))
+                                                   ? (CalcAnimation(ParseTagNumber(params[j*2+1]), style.mod_distort.pointsy[j], fAnimate))
                                                    : org.mod_distort.pointsy[j];
                 }
                 style.mod_distort.enabled = true;
@@ -2382,13 +2461,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"fax")
         {
             style.fontShiftX = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontShiftX, fAnimate)
+                               ? CalcAnimation(ParseTagNumber(p), style.fontShiftX, fAnimate)
                                : org.fontShiftX;
         }
         else if(cmd == L"fay")
         {
             style.fontShiftY = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontShiftY, fAnimate)
+                               ? CalcAnimation(ParseTagNumber(p), style.fontShiftY, fAnimate)
                                : org.fontShiftY;
         }
         else if(cmd == L"fe")
@@ -2407,41 +2486,38 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #ifdef _VSMOD // patch m007. symbol rotating
         else if(cmd == L"frs")
         {
-            double dst = wcstod(p, NULL) * 10;
-
-            style.mod_fontOrient = !p.IsEmpty()
-                                   ? CalcAnimation(dst, style.mod_fontOrient, fAnimate)
-                                   : org.mod_fontOrient;
+            m_modOverrides.fontOrientation = p.IsEmpty() ? org.mod_fontOrient / 10.0 :
+                CalcAnimation(ParseTagNumber(p), m_modOverrides.fontOrientation, fAnimate);
         }
 #endif
         else if(cmd == L"frx")
         {
             style.fontAngleX = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontAngleX, fAnimate)
+                               ? CalcAnimation(ParseTagNumber(p), style.fontAngleX, fAnimate)
                                : org.fontAngleX;
         }
         else if(cmd == L"fry")
         {
             style.fontAngleY = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontAngleY, fAnimate)
+                               ? CalcAnimation(ParseTagNumber(p), style.fontAngleY, fAnimate)
                                : org.fontAngleY;
         }
         else if(cmd == L"frz" || cmd == L"fr")
         {
             style.fontAngleZ = !p.IsEmpty()
-                               ? CalcAnimation(wcstod(p, NULL), style.fontAngleZ, fAnimate)
+                               ? CalcAnimation(ParseTagNumber(p), style.fontAngleZ, fAnimate)
                                : org.fontAngleZ;
         }
         else if(cmd == L"fscx")
         {
-            double n = CalcAnimation(wcstod(p, NULL), style.fontScaleX, fAnimate);
+            double n = CalcAnimation(ParseTagNumber(p), style.fontScaleX, fAnimate);
             style.fontScaleX = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
                                    : org.fontScaleX;
         }
         else if(cmd == L"fscy")
         {
-            double n = CalcAnimation(wcstod(p, NULL), style.fontScaleY, fAnimate);
+            double n = CalcAnimation(ParseTagNumber(p), style.fontScaleY, fAnimate);
             style.fontScaleY = !p.IsEmpty()
                                ? ((n < 0) ? 0 : n)
                                    : org.fontScaleY;
@@ -2449,7 +2525,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"fsc")
         {
 #ifdef _VSMOD // patch f004. \fsc(%f) is working
-            double dst = wcstod(p, NULL);
+            double dst = ParseTagNumber(p);
             double nx = CalcAnimation(dst, style.fontScaleX, fAnimate);
             style.fontScaleX = !p.IsEmpty()
                                ? (nx < 0 ? 0 : nx)
@@ -2466,13 +2542,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"fsp")
         {
             style.fontSpacing = !p.IsEmpty()
-                                ? CalcAnimation(wcstod(p, NULL), style.fontSpacing, fAnimate)
+                                ? CalcAnimation(ParseTagNumber(p), style.fontSpacing, fAnimate)
                                 : org.fontSpacing;
         }
 #ifdef _VSMOD // patch m001. Vertical fontspacing
         else if(cmd == L"fsvp")
         {
-            double dst = wcstod(p, NULL) * 8;
+            double dst = ParseTagNumber(p) * 8;
             double nx = CalcAnimation(dst, style.mod_verticalSpace, fAnimate);
             style.mod_verticalSpace = !p.IsEmpty() ? nx : org.mod_verticalSpace;
         }
@@ -2481,16 +2557,14 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             if(!p.IsEmpty())
             {
-                if(p[0] == '-' || p[0] == '+')
-                {
-                    double n = CalcAnimation(style.fontSize + style.fontSize * wcstol(p, NULL, 10) / 10, style.fontSize, fAnimate);
-                    style.fontSize = (n > 0) ? n : org.fontSize;
-                }
-                else
-                {
-                    double n = CalcAnimation(wcstol(p, NULL, 10), style.fontSize, fAnimate);
-                    style.fontSize = (n > 0) ? n : org.fontSize;
-                }
+#ifdef _VSMOD
+                const double value = ParseTagNumber(p);
+#else
+                const double value = wcstol(p, NULL, 10);
+#endif
+                const double target = p[0] == '-' || p[0] == '+' ? style.fontSize + style.fontSize * value / 10 : value;
+                const double size = CalcAnimation(target, style.fontSize, fAnimate);
+                style.fontSize = size > 0 ? size : org.fontSize;
             }
             else
             {
@@ -2509,58 +2583,40 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             if((params.GetCount() >= 4))
             {
-                int left = (int)abs(wcstol(params[0], NULL, 10)) * 8;
-                int right = (int)abs(wcstol(params[1], NULL, 10)) * 8;
-                int up = (int)abs(wcstol(params[2], NULL, 10)) * 8;
-                int down = (int)abs(wcstol(params[3], NULL, 10)) * 8;
-                style.mod_jitter.offset.top = CalcAnimation(up, style.mod_jitter.offset.top, fAnimate);
-                style.mod_jitter.offset.bottom = CalcAnimation(down, style.mod_jitter.offset.bottom, fAnimate);
-                style.mod_jitter.offset.left = CalcAnimation(left, style.mod_jitter.offset.left, fAnimate);
-                style.mod_jitter.offset.right = CalcAnimation(right, style.mod_jitter.offset.right, fAnimate);
+                auto offset = [&](int index, double current) {
+                    return CalcAnimation(fabs(ParseTagNumber(params[index])) * 8, current, fAnimate);
+                };
+                auto& mod = m_modOverrides;
+                mod.jitterLeft = offset(0, mod.jitterLeft);
+                mod.jitterRight = offset(1, mod.jitterRight);
+                mod.jitterUp = offset(2, mod.jitterUp);
+                mod.jitterDown = offset(3, mod.jitterDown);
                 style.mod_jitter.enabled = true;
-
                 if(params.GetCount() >= 5)
-                {
-                    int period = wcstol(params[4], NULL, 10) * 10000;
-                    style.mod_jitter.period = CalcAnimation(period, style.mod_jitter.period, fAnimate);
-                    if(params.GetCount() >= 6)
-                    {
-                        style.mod_jitter.seed = wcstol(params[5], NULL, 10);
-                    }
-                }
+                    mod.jitterPeriod = CalcAnimation(ParseTagNumber(params[4]) * 10000, mod.jitterPeriod, fAnimate);
+                if(params.GetCount() >= 6)
+                    style.mod_jitter.seed = wcstol(params[5], NULL, 10);
             }
         }
 #endif
-        else if(cmd == L"kt")
+        else if(cmd == L"kt" || cmd == L"kf" || cmd == L"K" || cmd == L"ko" || cmd == L"k")
         {
-            m_kstart = !p.IsEmpty()
-                       ? wcstol(p, NULL, 10) * 10
-                       : 0;
-            m_kend = m_kstart;
-        }
-        else if(cmd == L"kf" || cmd == L"K")
-        {
-            m_ktype = 1;
-            m_kstart = m_kend;
-            m_kend += !p.IsEmpty()
-                      ? wcstol(p, NULL, 10) * 10
-                      : 1000;
-        }
-        else if(cmd == L"ko")
-        {
-            m_ktype = 2;
-            m_kstart = m_kend;
-            m_kend += !p.IsEmpty()
-                      ? wcstol(p, NULL, 10) * 10
-                      : 1000;
-        }
-        else if(cmd == L"k")
-        {
-            m_ktype = 0;
-            m_kstart = m_kend;
-            m_kend += !p.IsEmpty()
-                      ? wcstol(p, NULL, 10) * 10
-                      : 1000;
+#ifdef _VSMOD
+            const REFERENCE_TIME ticks = KaraokeTicks(ParseTagNumber(p));
+#else
+            const REFERENCE_TIME ticks = wcstol(p, NULL, 10) * 100000LL;
+#endif
+            if(cmd == L"kt")
+            {
+                m_kEndTicks = ticks;
+                m_kstart = KaraokeEndMs();
+            }
+            else
+            {
+                m_ktype = cmd == L"k" ? 0 : cmd == L"ko" ? 2 : 1;
+                m_kstart = KaraokeEndMs();
+                m_kEndTicks += p.IsEmpty() ? 10000000 : ticks;
+            }
         }
 #ifdef _VSMOD // patch m005. add some move types
         else if(cmd == L"mover") // {\mover(x1,x2,x2,y2,alp1,alp2,r1,r2,t1,t2)}
@@ -2783,40 +2839,29 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             double nx = CalcAnimation(dst, style.mod_rand.Seed, fAnimate);
             style.mod_rand.Seed = !p.IsEmpty() ? nx : org.mod_rand.Seed;
         }
-        else if(cmd == L"rndx")
+        else if(cmd == L"rnd" || cmd == L"rndx" || cmd == L"rndy" || cmd == L"rndz")
         {
-            double dst = wcstod(p, NULL) * 8;
-            double nx = CalcAnimation(dst, style.mod_rand.X, fAnimate);
-            style.mod_rand.X = !p.IsEmpty() ? nx : org.mod_rand.X;
-        }
-        else if(cmd == L"rndy")
-        {
-            double dst = wcstod(p, NULL) * 8;
-            double nx = CalcAnimation(dst, style.mod_rand.Y, fAnimate);
-            style.mod_rand.Y = !p.IsEmpty() ? nx : org.mod_rand.Y;
-        }
-        else if(cmd == L"rndz")
-        {
-            double dst = wcstod(p, NULL) * 8;
-            double nx = CalcAnimation(dst, style.mod_rand.Z, fAnimate);
-            style.mod_rand.Z = !p.IsEmpty() ? nx : org.mod_rand.Z;
-        }
-        else if(cmd == L"rnd")
-        {
-            double dst = wcstod(p, NULL) * 8;
-            style.mod_rand.X = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.X, fAnimate) : org.mod_rand.X;
-            style.mod_rand.Y = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Y, fAnimate) : org.mod_rand.Y;
-            style.mod_rand.Z = !p.IsEmpty() ? CalcAnimation(dst, style.mod_rand.Z, fAnimate) : org.mod_rand.Z;
+            const double amplitude = ParseTagNumber(p) * 8;
+            auto& mod = m_modOverrides;
+            if(cmd == L"rnd" || cmd == L"rndx")
+                mod.randomX = p.IsEmpty() ? org.mod_rand.X : CalcAnimation(amplitude, mod.randomX, fAnimate);
+            if(cmd == L"rnd" || cmd == L"rndy")
+                mod.randomY = p.IsEmpty() ? org.mod_rand.Y : CalcAnimation(amplitude, mod.randomY, fAnimate);
+            if(cmd == L"rnd" || cmd == L"rndz")
+                mod.randomZ = p.IsEmpty() ? org.mod_rand.Z : CalcAnimation(amplitude, mod.randomZ, fAnimate);
         }
 #endif
         else if(cmd == L"r")
         {
             STSStyle* val;
             style = (!p.IsEmpty() && m_styles.Lookup(CString(p), val) && val) ? *val : org;
+#ifdef _VSMOD
+            m_modOverrides.Reset(style);
+#endif
         }
         else if(cmd == L"shad")
         {
-            double dst = wcstod(p, NULL);
+            double dst = ParseTagNumber(p);
             double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
             style.shadowDepthX = !p.IsEmpty()
                                  ? (nx < 0 ? 0 : nx)
@@ -2837,6 +2882,10 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         {
             p.Empty();
 
+#ifdef _VSMOD
+            const int outerStart = m_animStart, outerEnd = m_animEnd;
+            const double outerAccel = m_animAccel;
+#endif
             m_animStart = m_animEnd = 0;
             m_animAccel = 1;
 
@@ -2846,24 +2895,33 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
             else if(params.GetCount() == 2)
             {
-                m_animAccel = wcstod(params[0], NULL);
+                m_animAccel = ParseTagNumber(params[0]);
                 p = params[1];
             }
+#ifndef _VSMOD
             else if(params.GetCount() == 3)
             {
-                m_animStart = (int)wcstod(params[0], NULL);
-                m_animEnd = (int)wcstod(params[1], NULL);
+                m_animStart = (int)ParseTagNumber(params[0]);
+                m_animEnd = (int)ParseTagNumber(params[1]);
                 p = params[2];
             }
-            else if(params.GetCount() == 4)
+#endif
+            else if(params.GetCount() == 3 || params.GetCount() == 4)
             {
                 m_animStart = wcstol(params[0], NULL, 10);
                 m_animEnd = wcstol(params[1], NULL, 10);
-                m_animAccel = wcstod(params[2], NULL);
-                p = params[3];
+                if(params.GetCount() == 4) m_animAccel = ParseTagNumber(params[2]);
+                p = params[params.GetCount() - 1];
             }
 
             ParseSSATag(sub, p, style, org, true);
+#ifdef _VSMOD
+            if (fAnimate) {
+                m_animStart = outerStart;
+                m_animEnd = outerEnd;
+                m_animAccel = outerAccel;
+            }
+#endif
 
             sub->m_fAnimated = true;
         }
@@ -2876,7 +2934,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"xbord")
         {
-            double dst = wcstod(p, NULL);
+            double dst = ParseTagNumber(p);
             double nx = CalcAnimation(dst, style.outlineWidthX, fAnimate);
             style.outlineWidthX = !p.IsEmpty()
                                   ? (nx < 0 ? 0 : nx)
@@ -2884,7 +2942,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"xshad")
         {
-            double dst = wcstod(p, NULL);
+            double dst = ParseTagNumber(p);
             double nx = CalcAnimation(dst, style.shadowDepthX, fAnimate);
             style.shadowDepthX = !p.IsEmpty()
                                  ? nx
@@ -2892,7 +2950,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"ybord")
         {
-            double dst = wcstod(p, NULL);
+            double dst = ParseTagNumber(p);
             double ny = CalcAnimation(dst, style.outlineWidthY, fAnimate);
             style.outlineWidthY = !p.IsEmpty()
                                   ? (ny < 0 ? 0 : ny)
@@ -2900,7 +2958,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"yshad")
         {
-            double dst = wcstod(p, NULL);
+            double dst = ParseTagNumber(p);
             double ny = CalcAnimation(dst, style.shadowDepthY, fAnimate);
             style.shadowDepthY = !p.IsEmpty()
                                  ? ny
@@ -2909,7 +2967,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 #ifdef _VSMOD // patch m002. Z-coord
         else if(cmd == L"z")
         {
-            double dst = wcstod(p, NULL) * 80;
+            double dst = ParseTagNumber(p) * 80;
             double nx = CalcAnimation(dst, style.mod_z, fAnimate);
             style.mod_z = !p.IsEmpty() ? nx : org.mod_z;
         }
@@ -3028,8 +3086,8 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     else if(tag == L"k" && attribs.GetCount() == 1 && attribs[0] == L"t")
     {
         m_ktype = 1;
-        m_kstart = m_kend;
-        m_kend += wcstol(params[0], NULL, 10);
+        m_kstart = KaraokeEndMs();
+        m_kEndTicks += wcstol(params[0], NULL, 10) * 10000LL; // HTML uses milliseconds.
     }
     else
         return(false);
@@ -3042,7 +3100,11 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
     int s = m_animStart ? m_animStart : 0;
     int e = m_animEnd ? m_animEnd : m_delay;
 
+#ifdef _VSMOD
+    if (fAnimate && dst != src)
+#else
     if(fabs(dst - src) >= 0.0001 && fAnimate)
+#endif
     {
         if(m_time < s) dst = src;
         else if(s <= m_time && m_time < e)
@@ -3138,7 +3200,8 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
     m_animStart = m_animEnd = 0;
     m_animAccel = 1;
-    m_ktype = m_kstart = m_kend = 0;
+    m_ktype = m_kstart = 0;
+    m_kEndTicks = 0;
     m_nPolygon = 0;
     m_polygonBaselineOffset = 0;
 #ifdef _VSMOD // patch m004. gradient colors
@@ -3153,6 +3216,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
             stss.mod_grad.color[i][j] = revClr;
         }
     }
+    m_modOverrides.Reset(stss);
 #endif
     ParseEffect(sub, GetAt(entry).effect);
 
@@ -3189,6 +3253,29 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
         STSStyle tmp;
 
         tmp = stss;
+#ifdef _VSMOD
+        const double blur = m_modOverrides.blur;
+        tmp.fBlur = blur > 0 && blur < INT_MAX ? static_cast<int>(round(blur)) : 0;
+        tmp.mod_fontOrient = GdiOrientation(m_modOverrides.fontOrientation);
+        tmp.mod_verticalSpace = trunc(tmp.mod_verticalSpace);
+        // Keep the continuous values for subsequent overrides. Only the word
+        // being painted needs integral random ranges.
+        const auto& mod = m_modOverrides;
+        auto amplitude = [](double value) {
+            return value > 0 && value < (INT_MAX / 200 + 1) ? static_cast<int>(value) : 0;
+        };
+        tmp.mod_rand.X = amplitude(mod.randomX);
+        tmp.mod_rand.Y = amplitude(mod.randomY);
+        tmp.mod_rand.Z = amplitude(mod.randomZ);
+        if(tmp.mod_jitter.enabled)
+        {
+            auto distance = [](double value) {
+                return value >= 0 && value <= INT_MAX / 2 ? static_cast<int>(value) : 0;
+            };
+            tmp.mod_jitter.offset.SetRect(distance(mod.jitterLeft), distance(mod.jitterUp),
+                                          distance(mod.jitterRight), distance(mod.jitterDown));
+        }
+#endif
 
         tmp.fontSize = sub->m_scaley * tmp.fontSize * 64;
         tmp.fontSpacing = sub->m_scalex * tmp.fontSpacing * 64;

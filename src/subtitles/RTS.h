@@ -55,6 +55,10 @@ public:
     bool m_fWhiteSpaceChar, m_fLineBreak;
 
     STSStyle m_style;
+#ifdef _VSMOD
+    // A word can outlive the parser. Keep 64-bit ticks outside the public STSStyle ABI.
+    REFERENCE_TIME m_jitterPeriod = 1;
+#endif
 
     CPolygon* m_pOpaqueBox;
 
@@ -236,13 +240,25 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     int m_time, m_delay;
     int m_animStart, m_animEnd;
     double m_animAccel;
-    int m_ktype, m_kstart, m_kend;
+    int m_ktype, m_kstart;
+    REFERENCE_TIME m_kEndTicks;
+    int KaraokeEndMs() const { return static_cast<int>(m_kEndTicks / 10000); }
+#ifdef _VSMOD
+    // Keep fractional tag values out of the public STSStyle layout.
+    struct ModOverrides {
+        double blur, fontOrientation;
+        double randomX, randomY, randomZ;
+        double jitterLeft, jitterRight, jitterUp, jitterDown, jitterPeriod;
+        void Reset(const STSStyle& style);
+    } m_modOverrides;
+#endif
     int m_nPolygon;
     int m_polygonBaselineOffset;
     STSStyle *m_pStyleOverride; // the app can decide to use this style instead of a built-in one
     bool m_doOverrideStyle;
 
     void ParseEffect(CSubtitle* sub, CString str);
+    void AddWord(CSubtitle* sub, CWord* word);
     void ParseString(CSubtitle* sub, CStringW str, STSStyle& style);
     void ParsePolygon(CSubtitle* sub, CStringW str, STSStyle& style);
     bool ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& style, STSStyle& org, bool fAnimate = false);

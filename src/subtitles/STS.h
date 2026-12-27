@@ -130,14 +130,14 @@ class MOD_JITTER
 public:
     CRect offset; // left,top,right,left
     int seed;
-    int period; // ms
+    int period; // Default in 100 ns ticks. Keep the public style layout unchanged.
     bool enabled;
 
     MOD_JITTER();
 
     bool operator == (MOD_JITTER& mj);
 
-    CPoint getOffset(REFERENCE_TIME rt);
+    CPoint getOffset(REFERENCE_TIME rt, REFERENCE_TIME periodTicks);
 };
 #endif
 
