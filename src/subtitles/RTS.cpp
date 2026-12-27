@@ -1113,7 +1113,7 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
             {
 #ifdef _VSMOD // patch m004. gradient colors
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
-                                w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
+                                w->m_ktype > 0 || !w->m_style.mod_grad.HasUniformAlpha(0, w->m_style.alpha[0], 0xff),
                                 (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart), 3, w->m_style.mod_grad, mod_vc);
 #else
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw,
@@ -1181,7 +1181,9 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
             if(w->m_style.borderStyle == 0)
             {
 #ifdef _VSMOD // patch m004. gradient colors
-                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha && !w->m_style.mod_grad.bodyIsGradAlpha, true, 2, w->m_style.mod_grad, mod_vc);
+                const bool opaque = !alpha && w->m_style.mod_grad.HasUniformAlpha(0, w->m_style.alpha[0], 0)
+                    && w->m_style.mod_grad.HasUniformAlpha(1, w->m_style.alpha[1], 0);
+                bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, opaque, true, 2, w->m_style.mod_grad, mod_vc);
 #else
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, x, y, sw, !w->m_style.alpha[0] && !w->m_style.alpha[1] && !alpha, true);
 #endif
@@ -1236,7 +1238,9 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
         DWORD sw[6] = {primary, 0, secondary};
 
         // karaoke
-
+#ifdef _VSMOD
+        w->m_style.mod_grad.reverseKaraoke = false;
+#endif
         double t;
 
         if(w->m_ktype == 0 || w->m_ktype == 2)
@@ -1251,8 +1255,14 @@ CRect CLine::PaintBody(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPoin
                 t = 1.0 * (time - w->m_kstart) / (w->m_kend - w->m_kstart);
 
                 double angle = fmod(w->m_style.fontAngleZ, 360.0);
+#ifdef _VSMOD
+                if(angle < 0) angle += 360;
+#endif
                 if(angle > 90 && angle < 270)
                 {
+#ifdef _VSMOD
+                    w->m_style.mod_grad.reverseKaraoke = true;
+#endif
                     t = 1 - t;
                     COLORREF tmp = sw[0];
                     sw[0] = sw[2];
@@ -1929,6 +1939,10 @@ void CRenderedTextSubtitle::ModOverrides::Reset(const STSStyle& style)
 {
     blur = style.fBlur;
     fontOrientation = style.mod_fontOrient / 10.0;
+    for (int i = 0; i < 4; ++i) {
+        imageX[i] = style.mod_grad.b_images[i].xoffset;
+        imageY[i] = style.mod_grad.b_images[i].yoffset;
+    }
     randomX = style.mod_rand.X;
     randomY = style.mod_rand.Y;
     randomZ = style.mod_rand.Z;
@@ -1964,7 +1978,11 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         if(cmd.IsEmpty()) continue;
 
         CAtlArray<CStringW> params;
-
+#ifdef _VSMOD
+        const bool imageTag = cmd == L"1img" || cmd == L"2img" || cmd == L"3img" || cmd == L"4img";
+#else
+        const bool imageTag = false;
+#endif
         if(str[j] == '(')
         {
             CStringW param;
@@ -1980,7 +1998,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
 
             while(!param.IsEmpty())
             {
-                int i = param.Find(','), j = param.Find('\\');
+                // A backslash in an image filename separates directories, not nested tags.
+                int i = param.Find(','), j = imageTag ? -1 : param.Find('\\');
 
                 if(i >= 0 && (j < 0 || i < j))
                 {
@@ -2002,8 +2021,8 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(!cmd.Find(L"1a") || !cmd.Find(L"2a") || !cmd.Find(L"3a") || !cmd.Find(L"4a"))
             params.Add(cmd.Mid(2).Trim(L"&H")), cmd = cmd.Left(2);
 #ifdef _VSMOD // patch m010. png background
-        else if(!cmd.Find(L"1img") || !cmd.Find(L"2img") || !cmd.Find(L"3img") || !cmd.Find(L"4img"))
-            ;//params.Add(cmd.Mid(4)), cmd = cmd.Left(4);
+        else if(imageTag)
+            ;
 #endif
 #ifdef _VSMOD // patch m004. gradient colors
         else if(!cmd.Find(L"1vc") || !cmd.Find(L"2vc") || !cmd.Find(L"3vc") || !cmd.Find(L"4vc"))
@@ -2140,188 +2159,67 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             const COLORREF target = p.IsEmpty() ? org.colors[i] : wcstol(p, NULL, 16);
             style.colors[i] = p.IsEmpty() ? target : AnimateColor(target, style.colors[i], fAnimate);
 #ifdef _VSMOD
-            // The style stores ASS BGR, while gradient corners store output RGB.
             if(!fAnimate)
                 style.mod_grad.mode[i] = 0;
-            const COLORREF rgb = revcolor(target);
-            for(COLORREF& corner : style.mod_grad.color[i])
-                corner = fAnimate && !p.IsEmpty() ? AnimateColor(rgb, corner, true) : rgb;
-#endif
-        }
-        else if(cmd == L"1a" || cmd == L"2a" || cmd == L"3a" || cmd == L"4a")
-        {
-            DWORD al = wcstol(p, NULL, 16) & 0xff;
-            int i = cmd[0] - '1';
-
-            style.alpha[i] = !p.IsEmpty()
-                             ? (BYTE)CalcAnimation(al, style.alpha[i], fAnimate)
-                             : org.alpha[i];
-#ifdef _VSMOD // patch m004. gradient colors
-            if(!fAnimate)
+            else if(style.mod_grad.mode[i] == 1)
             {
-                //style.mod_grad.mode[i] = 0;
-                for(int j = 0; j < 4; j++)
-                {
-                    style.mod_grad.alpha[i][j] = !p.IsEmpty()
-                                                 ? al
-                                                 : org.mod_grad.alpha[i][j];
-                }
-            }
-            else if(style.mod_grad.mode[i] != 0)
-            {
-                for(int j = 0; j < 4; j++)
-                {
-                    style.mod_grad.alpha[i][j] = !p.IsEmpty()
-                                                 ? (((int)CalcAnimation(al, style.mod_grad.alpha[i][j], fAnimate)))
-                                                 : org.alpha[i];
-                }
+                const COLORREF rgb = revcolor(target);
+                for(COLORREF& corner : style.mod_grad.color[i])
+                    corner = p.IsEmpty() ? rgb : AnimateColor(rgb, corner, true);
             }
 #endif
         }
-#ifdef _VSMOD // patch m010. png background
-        else if(cmd == L"1img" || cmd == L"2img" || cmd == L"3img" || cmd == L"4img")
+        else if(cmd == L"alpha" || cmd == L"1a" || cmd == L"2a" || cmd == L"3a" || cmd == L"4a")
         {
-            int i = cmd[0] - '1';
-
-            if(params.GetCount() >= 1)// file[,xoffset,yoffset[,angle]]
+            const bool all = cmd == L"alpha";
+            const int first = all ? 0 : cmd[0] - '1';
+            const int end = all ? 4 : first + 1;
+            for(int i = first; i < end; ++i)
             {
-                if(!fAnimate)
+                const BYTE target = p.IsEmpty() ? org.alpha[i] : static_cast<BYTE>(wcstol(p, NULL, 16));
+                style.alpha[i] = p.IsEmpty() ? target : static_cast<BYTE>(CalcAnimation(target, style.alpha[i], fAnimate));
+#ifdef _VSMOD
+                if(style.mod_grad.mode[i] == 1)
                 {
-                    CString fpath = !m_resPath.IsEmpty() ? m_resPath : m_path.Left(m_path.ReverseFind('\\') + 1);
-
-                    bool t_init = false;
-                    // buffer
-                    for(ptrdiff_t k = 0, j = mod_images.GetCount(); k < j; k++)
-                    {
-                        MOD_PNGIMAGE t_temp = mod_images[k];
-                        if(t_temp.filename == params[0]) // found buffered image
-                        {
-                            style.mod_grad.b_images[i] = t_temp;
-                            t_init = true;
-                            break;
-                        }
-                        if(t_temp.filename == fpath + params[0]) // found buffered image
-                        {
-                            style.mod_grad.b_images[i] = t_temp;
-                            t_init = true;
-                            break;
-                        }
-                    }
-                    if(t_init)
-                    {
-                        style.mod_grad.mode[i] = 2;
-                    }
-                    else
-                    {
-                        // not found
-                        MOD_PNGIMAGE t_temp;
-                        if(t_temp.initImage(params[0])) // absolute path or default directory
-                        {
-                            style.mod_grad.mode[i] = 2;
-                            style.mod_grad.b_images[i] = t_temp;
-                            mod_images.Add(t_temp);
-                        }
-                        else
-                        if(t_temp.initImage(fpath + params[0])) // path + relative path
-                        {
-                            style.mod_grad.mode[i] = 2;
-                            style.mod_grad.b_images[i] = t_temp;
-                            mod_images.Add(t_temp);
-                        }
-                    }
+                    for(BYTE& corner : style.mod_grad.alpha[i])
+                        corner = static_cast<BYTE>(CalcAnimation(target, corner, fAnimate));
                 }
-                if(params.GetCount() >= 3)
-                {
-                    style.mod_grad.b_images[i].xoffset = !p.IsEmpty()
-                                                         ? CalcAnimation(wcstol(params[1], NULL, 10), style.mod_grad.b_images[i].xoffset, fAnimate)
-                                                         : org.mod_grad.b_images[i].xoffset;
-                    style.mod_grad.b_images[i].yoffset = !p.IsEmpty()
-                                                         ? CalcAnimation(wcstol(params[2], NULL, 10), style.mod_grad.b_images[i].yoffset, fAnimate)
-                                                         : org.mod_grad.b_images[i].yoffset;
-                }
+#endif
             }
         }
-#endif
-#ifdef _VSMOD // patch m004. gradient colors
-        else if(cmd == L"1vc" || cmd == L"2vc" || cmd == L"3vc" || cmd == L"4vc")
+#ifdef _VSMOD
+        else if(imageTag)
         {
-            int i = cmd[0] - '1';
-
-            if(params.GetCount() >= 4)
+            const int i = cmd[0] - '1';
+            if(p.IsEmpty() || !ResolveImage(p, style.mod_grad.b_images[i])) continue;
+            style.mod_grad.mode[i] = 2;
+            const bool offsets = params.GetCount() >= 3;
+            auto& mod = m_modOverrides;
+            mod.imageX[i] = CalcAnimation(offsets ? ParseTagNumber(params[1]) : 0, mod.imageX[i], fAnimate);
+            mod.imageY[i] = CalcAnimation(offsets ? ParseTagNumber(params[2]) : 0, mod.imageY[i], fAnimate);
+        }
+        else if(cmd == L"1vc" || cmd == L"2vc" || cmd == L"3vc" || cmd == L"4vc" ||
+                cmd == L"1va" || cmd == L"2va" || cmd == L"3va" || cmd == L"4va")
+        {
+            if(params.GetCount() < 4) continue;
+            const int i = cmd[0] - '1';
+            style.mod_grad.BeginGradient(i, style.colors[i], style.alpha[i]);
+            for(int j = 0; j < 4; ++j)
             {
-                for(int j = 0; j < 4; j++)
+                const DWORD target = wcstol(params[j].Trim(L"&H"), NULL, 16);
+                if(cmd[2] == L'a')
                 {
-                    const COLORREF target = revcolor(wcstol(params[j].Trim(L"&H"), NULL, 16));
+                    BYTE& corner = style.mod_grad.alpha[i][j];
+                    corner = static_cast<BYTE>(CalcAnimation(target & 0xff, corner, fAnimate));
+                }
+                else
+                {
                     COLORREF& corner = style.mod_grad.color[i][j];
-                    corner = p.IsEmpty() ? revcolor(org.colors[i]) : AnimateColor(target, corner, fAnimate);
+                    corner = AnimateColor(revcolor(target), corner, fAnimate);
                 }
-                if (style.mod_grad.mode[i] == 0)
-                {
-                    for (int j = 0; j < 4; j++)
-                    {
-                        style.mod_grad.alpha[i][j] = style.alpha[i];
-                    }
-                }
-                style.mod_grad.mode[i] = 1;
-            }
-        }
-        else if(cmd == L"1va" || cmd == L"2va" || cmd == L"3va" || cmd == L"4va")
-        {
-            int i = cmd[0] - '1';
-
-            if(params.GetCount() >= 4)
-            {
-                int a;
-                for(int j = 0; j < 4; j++)
-                {
-                    a = wcstol(params[j].Trim(L"&H"), NULL, 16);
-                    style.mod_grad.alpha[i][j] = !p.IsEmpty()
-                                                 ? (int)CalcAnimation(a, style.mod_grad.alpha[i][j], fAnimate) : org.mod_grad.alpha[i][j];
-                }
-                if(style.mod_grad.mode[i] == 0)
-                {
-                    for(int j = 0; j < 4; j++)
-                    {
-                        style.mod_grad.color[i][j] = revcolor(style.colors[i]);
-                    }
-                }
-                style.mod_grad.mode[i] = 1;
-                if(i < 2)
-                    style.mod_grad.bodyIsGradAlpha = true;
             }
         }
 #endif
-        else if(cmd == L"alpha")
-        {
-            for(ptrdiff_t i = 0; i < 4; i++)
-            {
-                DWORD al = wcstol(p, NULL, 16) & 0xff;
-                style.alpha[i] = !p.IsEmpty()
-                                 ? (BYTE)CalcAnimation(al, style.alpha[i], fAnimate)
-                                 : org.alpha[i];
-#ifdef _VSMOD // patch m004. gradient colors
-                if(!fAnimate)
-                {
-                    //style.mod_grad.mode[i] = 0;
-                    for(int j = 0; j < 4; j++)
-                    {
-                        style.mod_grad.alpha[i][j] = !p.IsEmpty()
-                                                     ? al
-                                                     : org.mod_grad.alpha[i][j];
-                    }
-                }
-                else if(style.mod_grad.mode[i] != 0)
-                {
-                    for(int j = 0; j < 4; j++)
-                    {
-                        style.mod_grad.alpha[i][j] = !p.IsEmpty()
-                                                     ? (((int)CalcAnimation(al, style.mod_grad.alpha[i][j], fAnimate)))
-                                                     : org.alpha[i];
-                    }
-                }
-#endif
-            }
-        }
         else if(cmd == L"an")
         {
             int n = wcstol(p, NULL, 10);
@@ -3129,17 +3027,6 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     m_nPolygon = 0;
     m_polygonBaselineOffset = 0;
 #ifdef _VSMOD // patch m004. gradient colors
-    // allow init gradient without \$vc \$va
-    for (int i = 0; i < 4; i++)
-    {
-        COLORREF revClr = revcolor(stss.colors[i]);
-
-        for (int j = 0; j < 4; j++)
-        {
-            stss.mod_grad.alpha[i][j] = stss.alpha[i];
-            stss.mod_grad.color[i][j] = revClr;
-        }
-    }
     m_modOverrides.Reset(stss);
 #endif
     ParseEffect(sub, GetAt(entry).effect);
@@ -3198,6 +3085,13 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
             };
             tmp.mod_jitter.offset.SetRect(distance(mod.jitterLeft), distance(mod.jitterUp),
                                           distance(mod.jitterRight), distance(mod.jitterDown));
+        }
+        for(int layer = 0; layer < 4; ++layer)
+        {
+            if(tmp.mod_grad.mode[layer] != 2) continue;
+            MOD_PNGIMAGE& image = tmp.mod_grad.b_images[layer];
+            image.xoffset = static_cast<int>(fmod(m_modOverrides.imageX[layer], image.width));
+            image.yoffset = static_cast<int>(fmod(m_modOverrides.imageY[layer], image.height));
         }
 #endif
 

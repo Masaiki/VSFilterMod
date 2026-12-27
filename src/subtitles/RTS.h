@@ -274,6 +274,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     // Keep fractional tag values out of the public STSStyle layout.
     struct ModOverrides {
         double blur, fontOrientation;
+        double imageX[4], imageY[4];
         double randomX, randomY, randomZ;
         double jitterLeft, jitterRight, jitterUp, jitterDown, jitterPeriod;
         void Reset(const STSStyle& style);

@@ -70,7 +70,7 @@ public:
     /**/
     bool processData(png_structp png_ptr);
     bool initImage(CString m_fn);
-    bool initImage(BYTE* data, CString m_fn);
+    bool initImage(BYTE* data, size_t size, CString m_fn);
     void freeImage();
 };
 #endif
@@ -81,7 +81,7 @@ class MOD_GRADIENT
 public:
     COLORREF	color[4][4]; // vc (rgb is reverted to style.colors)
     BYTE		alpha[4][4]; // va
-    bool        bodyIsGradAlpha;
+    bool        reverseKaraoke;
     int		mode[4];
 
 // for renderer
@@ -106,6 +106,8 @@ public:
     bool operator == (MOD_GRADIENT& mg);
 
     void clear();
+    void BeginGradient(int layer, COLORREF solidColor, BYTE solidAlpha);
+    bool HasUniformAlpha(int layer, BYTE solidAlpha, BYTE expected) const;
     DWORD getmixcolor(int tx, int ty, int i);
 };
 #endif
@@ -280,6 +282,7 @@ public:
 #ifdef _VSMOD
     CString m_resPath;
     CAtlArray<MOD_PNGIMAGE> mod_images;
+    bool ResolveImage(CString name, MOD_PNGIMAGE& image);
 
     // index array, for fast speed
     DWORD   ind_size; // size of array

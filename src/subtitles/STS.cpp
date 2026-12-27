@@ -1411,12 +1411,11 @@ bool CSimpleTextSubtitle::LoadEfile(CString& img, CString m_fn)
         pData[datalen++] = ((pData[(len&~3)+1] & 15) << 4) | ((pData[(len&~3)+2] >> 2) & 15);
     }
 
-    // load png image
-    MOD_PNGIMAGE t_temp;
-    if(t_temp.initImage(pData.m_p, m_fn)) // save path
-    {
-        mod_images.Add(t_temp);
-    }
+    m_fn.Trim();
+    m_fn.Replace('/', '\\');
+    MOD_PNGIMAGE decoded;
+    if(decoded.initImage(pData.m_p, datalen, m_fn))
+        mod_images.Add(decoded);
     return(true);
 }
 
@@ -1664,19 +1663,6 @@ static bool OpenSubStationAlpha(CTextFile* file, CSimpleTextSubtitle& ret, int C
                 if(sver <= 4)	style->scrAlignment = (style->scrAlignment & 4) ? ((style->scrAlignment & 3) + 6) // top
                                                           : (style->scrAlignment & 8) ? ((style->scrAlignment & 3) + 3) // mid
                                                           : (style->scrAlignment & 3); // bottom
-
-#if defined(_VSMOD)
-                //set initial value for gradient
-                for (int i = 0; i < 4; ++i)
-                {
-                    COLORREF revClr = revcolor(style->colors[i]);
-                    for (int j = 0; j < 4; ++j)
-                    {
-                        style->mod_grad.alpha[i][j] = style->alpha[i];
-                        style->mod_grad.color[i][j] = revClr;
-                    }
-                }
-#endif
 
                 StyleName.TrimLeft('*');
 
@@ -2186,7 +2172,13 @@ void CSimpleTextSubtitle::Empty()
     RemoveAll();
     m_sver = 3;
 
-#ifdef _VSMOD // indexing
+#ifdef _VSMOD
+    // The subtitle owns the decoded rows. Word styles only borrow them.
+    for(size_t i = 0; i < mod_images.GetCount(); ++i)
+        mod_images[i].freeImage();
+    mod_images.RemoveAll();
+    m_resPath.Empty();
+
 #ifdef INDEXING
     if(ind_size>0)
     {
@@ -3591,6 +3583,32 @@ void MOD_RANDOM::clear()
 #ifdef _VSMOD // patch m004. gradient colors
 #include <png.h> // patch m010. png background
 
+bool CSimpleTextSubtitle::ResolveImage(CString name, MOD_PNGIMAGE& image)
+{
+    // Like xy, prefer the last embedded definition of a name over files.
+    name.Replace('/', '\\');
+    for(size_t k = mod_images.GetCount(); k > 0; --k)
+    {
+        if(mod_images[k - 1].filename.CompareNoCase(name) == 0)
+        {
+            image = mod_images[k - 1];
+            return true;
+        }
+    }
+
+    const CString directory = m_path.Left(m_path.ReverseFind('\\') + 1);
+    MOD_PNGIMAGE decoded;
+    if(!decoded.initImage(name)
+        && (m_resPath.IsEmpty() || !decoded.initImage(m_resPath + name))
+        && (directory.IsEmpty() || !decoded.initImage(directory + name)))
+        return false;
+    // Cache subtitle-relative files by request so offset animations reuse them.
+    decoded.filename = name;
+    mod_images.Add(decoded);
+    image = decoded;
+    return true;
+}
+
 MOD_PNGIMAGE::MOD_PNGIMAGE()
 {
     width = 0;
@@ -3602,20 +3620,20 @@ MOD_PNGIMAGE::MOD_PNGIMAGE()
     pointer = NULL;
 }
 
-// read embedded graphics
-void png_default_read_edata(png_structp png_ptr, png_bytep data, png_size_t length)
+struct EmbeddedPng
 {
-    png_size_t check;
+    const BYTE* data;
+    size_t remaining;
+};
 
-    if(png_ptr->io_ptr == NULL)
-        return;
-
-    BYTE* eldata = (BYTE*)png_ptr->io_ptr;
-
-    // read from memory
-    memcpy(data, eldata, length);
-    eldata += length;
-    png_ptr->io_ptr = (png_voidp)eldata;
+static void ReadEmbeddedPng(png_structp png, png_bytep data, png_size_t length)
+{
+    auto* source = static_cast<EmbeddedPng*>(png_get_io_ptr(png));
+    if(length > source->remaining)
+        png_error(png, "Incomplete embedded PNG");
+    memcpy(data, source->data, length);
+    source->data += length;
+    source->remaining -= length;
 }
 
 bool MOD_PNGIMAGE::operator == (MOD_PNGIMAGE& png)
@@ -3627,17 +3645,18 @@ bool MOD_PNGIMAGE::operator == (MOD_PNGIMAGE& png)
 
 bool MOD_PNGIMAGE::processData(png_structp png_ptr)
 {
-    png_uint_32 color_type;
-    png_uint_32 bit_depth;
-
-    png_infop info_ptr;
-    int number_of_passes;
-
-    /* initialize stuff */
-    info_ptr = png_create_info_struct(png_ptr);
-    if(!info_ptr) return false;  // png_create_info_struct failed
-
-    if(setjmp(png_jmpbuf(png_ptr))) return false;  // Error during init_io
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if(!info_ptr)
+    {
+        png_destroy_read_struct(&png_ptr, NULL, NULL);
+        return false;
+    }
+    if(setjmp(png_jmpbuf(png_ptr)))
+    {
+        freeImage();
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return false;
+    }
 
     png_set_sig_bytes(png_ptr, 8);
 
@@ -3663,26 +3682,24 @@ bool MOD_PNGIMAGE::processData(png_structp png_ptr)
     if(bit_depth == 16)
         png_set_strip_16(png_ptr);
 
-    // ARGB -> RGBA
-//	if (color_type == PNG_COLOR_TYPE_RGB_ALPHA)
-//        png_set_swap_alpha(png_ptr);
-
     // grayscale -> RGB
     if(color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
         png_set_gray_to_rgb(png_ptr);
 
-    number_of_passes = png_set_interlace_handling(png_ptr);
+    png_set_interlace_handling(png_ptr);
     png_read_update_info(png_ptr, info_ptr);
 
-    /* read file */
-    if(setjmp(png_jmpbuf(png_ptr))) return false;  // Error during read_image
-
     bpp = info_ptr->rowbytes / width;
-    pointer = (png_bytep*) malloc(sizeof(png_bytep) * height);
-    for(int y = 0; y < height; y++)
-        pointer[y] = (png_byte*) malloc(info_ptr->rowbytes);
+    pointer = static_cast<png_bytep*>(calloc(height, sizeof(png_bytep)));
+    if(!pointer) png_error(png_ptr, "Cannot allocate PNG row pointers");
+    for(int y = 0; y < height; ++y)
+    {
+        pointer[y] = static_cast<png_bytep>(malloc(info_ptr->rowbytes));
+        if(!pointer[y]) png_error(png_ptr, "Cannot allocate PNG row");
+    }
 
     png_read_image(png_ptr, pointer);
+    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
     return true;
 }
 
@@ -3702,7 +3719,7 @@ bool MOD_PNGIMAGE::initImage(CString m_fn)
         if (!fp) // File could not be opened for reading
             break;
 
-        fread(header, 1, 8, fp);
+        if(fread(header, 1, 8, fp) != 8) break;
         if (png_sig_cmp((png_bytep)header, 0, 8)) // File is not recognized as a PNG file
             break;
 
@@ -3718,30 +3735,25 @@ bool MOD_PNGIMAGE::initImage(CString m_fn)
     return retVal;
 }
 
-bool MOD_PNGIMAGE::initImage(BYTE* data, CString m_fn)
+bool MOD_PNGIMAGE::initImage(BYTE* data, size_t size, CString m_fn)
 {
-    if((m_fn == filename) && (pointer != NULL)) return true; // already loaded
-    if(data == NULL) return false; // not loaded
-
-    char header[8];	// 8 is the maximum size that can be check
-    png_structp png_ptr;
-
+    if(!data || size < 8 || png_sig_cmp(data, 0, 8)) return false;
     filename = m_fn;
+    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if(!png_ptr) return false;
 
-    memcpy(header, data, 8);
-    if(png_sig_cmp((png_bytep)header, 0, 8)) return false;  // File is not recognized as a PNG file
-
-    data += 8; // don't forget modify pointer
-    png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-    if(!png_ptr) return false;  // png_create_read_struct failed
-
-    png_set_read_fn(png_ptr, (png_voidp)data, &png_default_read_edata);
+    EmbeddedPng source = {data + 8, size - 8};
+    png_set_read_fn(png_ptr, &source, ReadEmbeddedPng);
     return processData(png_ptr);
 }
 
 void MOD_PNGIMAGE::freeImage()
 {
-    if(pointer != NULL) delete [] pointer;
+    if(!pointer) return;
+    for(int y = 0; y < height; ++y)
+        free(pointer[y]);
+    free(pointer);
+    pointer = NULL;
 }
 
 MOD_GRADIENT::MOD_GRADIENT()
@@ -3751,46 +3763,15 @@ MOD_GRADIENT::MOD_GRADIENT()
 
 bool MOD_GRADIENT::operator == (MOD_GRADIENT& mg)
 {
-    return (color[0][0] == mg.color[0][0] // T.T
-            && color[1][0] == mg.color[1][0]
-            && color[2][0] == mg.color[2][0]
-            && color[3][0] == mg.color[3][0]
-            && color[0][1] == mg.color[0][1]
-            && color[1][1] == mg.color[1][1]
-            && color[2][1] == mg.color[2][1]
-            && color[3][1] == mg.color[3][1]
-            && color[0][2] == mg.color[0][2]
-            && color[1][2] == mg.color[1][2]
-            && color[2][2] == mg.color[2][2]
-            && color[3][2] == mg.color[3][2]
-            && color[0][3] == mg.color[0][3]
-            && color[1][3] == mg.color[1][3]
-            && color[2][3] == mg.color[2][3]
-            && color[3][3] == mg.color[3][3]
-            && alpha[0][0] == mg.alpha[0][0]
-            && alpha[1][0] == mg.alpha[1][0]
-            && alpha[2][0] == mg.alpha[2][0]
-            && alpha[3][0] == mg.alpha[3][0]
-            && alpha[0][1] == mg.alpha[0][1]
-            && alpha[1][1] == mg.alpha[1][1]
-            && alpha[2][1] == mg.alpha[2][1]
-            && alpha[3][1] == mg.alpha[3][1]
-            && alpha[0][2] == mg.alpha[0][2]
-            && alpha[1][2] == mg.alpha[1][2]
-            && alpha[2][2] == mg.alpha[2][2]
-            && alpha[3][2] == mg.alpha[3][2]
-            && alpha[0][3] == mg.alpha[0][3]
-            && alpha[1][3] == mg.alpha[1][3]
-            && alpha[2][3] == mg.alpha[2][3]
-            && alpha[3][3] == mg.alpha[3][3]
-            && mode[0] == mg.mode[0]
-            && mode[1] == mg.mode[1]
-            && mode[2] == mg.mode[2]
-            && mode[3] == mg.mode[3]
-            && b_images[0] == mg.b_images[0]
-            && b_images[1] == mg.b_images[1]
-            && b_images[2] == mg.b_images[2]
-            && b_images[3] == mg.b_images[3]);
+    for (int layer = 0; layer < 4; ++layer)
+    {
+        if (mode[layer] != mg.mode[layer]
+            || memcmp(color[layer], mg.color[layer], sizeof(color[layer])) != 0
+            || memcmp(alpha[layer], mg.alpha[layer], sizeof(alpha[layer])) != 0
+            || !(b_images[layer] == mg.b_images[layer]))
+            return false;
+    }
+    return true;
 }
 
 void MOD_GRADIENT::clear()
@@ -3806,32 +3787,59 @@ void MOD_GRADIENT::clear()
     subpixx = 0;
     subpixy = 0;
     fadalpha = 0xFF;
-    bodyIsGradAlpha = false;
+    reverseKaraoke = false;
 }
 
-#include <math.h>
-DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
+void MOD_GRADIENT::BeginGradient(int layer, COLORREF solidColor, BYTE solidAlpha)
+{
+    if(mode[layer] == 1) return;
+    mode[layer] = 1;
+    for(int j = 0; j < 4; ++j)
+    {
+        color[layer][j] = revcolor(solidColor);
+        alpha[layer][j] = solidAlpha;
+    }
+}
+
+bool MOD_GRADIENT::HasUniformAlpha(int layer, BYTE solidAlpha, BYTE expected) const
+{
+    if(mode[layer] != 1) return solidAlpha == expected;
+    const BYTE* a = alpha[layer];
+    return a[0] == expected && a[1] == expected && a[2] == expected && a[3] == expected;
+}
+
+static BYTE CombineOpacity(int first, int second)
+{
+    return static_cast<BYTE>((first * second + 127) / 255);
+}
+
+static BYTE InterpolateByte(double topLeft, double topRight, double bottomLeft, double bottomRight,
+                            double x, double yFromBottom)
+{
+    // Interpolate differences so equal endpoints stay exact. Truncate only once.
+    const double top = topLeft + (topRight - topLeft) * x;
+    const double bottom = bottomLeft + (bottomRight - bottomLeft) * x;
+    return static_cast<BYTE>(bottom + (top - bottom) * yFromBottom);
+}
+
+DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i)
 {
     DWORD colorb = 0;
     tx += xoffset;
-    // gradient
     if(mode[i] == 1)
     {
-        double x = (double)tx / (double)width;
-        double y = (double)ty / (double)height;
-        for(int j = 0; j < 3; j++)
+        const double x = static_cast<double>(tx) / width;
+        const double y = static_cast<double>(ty) / height;
+        for(int shift = 0; shift < 24; shift += 8)
         {
-            colorb |= ((DWORD)(((color[i][0] >> (8 * j)) & 0xff) * (1 - x) * y +
-                               ((color[i][1] >> (8 * j)) & 0xff) * x * y +
-                               ((color[i][2] >> (8 * j)) & 0xff) * (1 - y) * (1 - x) +
-                               ((color[i][3] >> (8 * j)) & 0xff) * x * (1 - y)) & 0xff) << (8 * j);
+            const BYTE value = InterpolateByte(
+                static_cast<BYTE>(color[i][0] >> shift), static_cast<BYTE>(color[i][1] >> shift),
+                static_cast<BYTE>(color[i][2] >> shift), static_cast<BYTE>(color[i][3] >> shift), x, y);
+            colorb |= static_cast<DWORD>(value) << shift;
         }
-        DWORD al = (DWORD)((alpha[i][0] * (1 - x) * y) +
-                           (alpha[i][1] * x * y) +
-                           (alpha[i][2] * (1 - y) * (1 - x)) +
-                           (alpha[i][3] * x * (1 - y))) & 0xff;
-        colorb  |= (((0xff - al) * (0xff - fadalpha)) & 0xff00) << (16);
-        return colorb;
+        const BYTE al = InterpolateByte(alpha[i][0], alpha[i][1], alpha[i][2], alpha[i][3], x, y);
+        const DWORD opacity = CombineOpacity(255 - al, 255 - fadalpha);
+        return colorb | (opacity << 24);
     }
     // png background
     if(mode[i] == 2)
@@ -3879,7 +3887,7 @@ DWORD MOD_GRADIENT::getmixcolor(int tx, int ty, int i) // too slow T.T
             b = (((dst21[2] * (8 - subpixx) + dst22[2] * subpixx) >> 3) * (subpixy) + ((b * (8 - subpixx) + dst12[2] * subpixx) >> 3) * (8 - subpixy)) >> 3;
             a = (b_images[i].bpp == 4) ? (((dst21[3] * (8 - subpixx) + dst22[3] * subpixx) >> 3) * (subpixy) + ((a * (8 - subpixx) + dst12[3] * subpixx) >> 3) * (8 - subpixy)) >> 3 : 0xFF;
         }
-        const DWORD al = a * (solid[i] >> 24) / 255;
+        const DWORD al = CombineOpacity(a, solid[i] >> 24);
         colorb = al << 24 | r << 16 | g << 8 | b;
 
         return colorb;

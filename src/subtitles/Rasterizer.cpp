@@ -1851,6 +1851,15 @@ CRect Rasterizer::Draw(SubPicDesc& spd, CRect& clipRect, byte* pAlphaMask, int x
 #ifdef _VSMOD // patch m006. moveable vector clip
     rnfo.mod_vc = mod_vc;
     rnfo.mod_grad = mod_grad;
+    // The switch colors already follow the sweep direction. Reorder the
+    // corresponding paint sources on this draw's copy, never on the word.
+    if(typ == 0 && mod_grad.reverseKaraoke)
+    {
+        std::swap(rnfo.mod_grad.mode[0], rnfo.mod_grad.mode[1]);
+        std::swap(rnfo.mod_grad.color[0], rnfo.mod_grad.color[1]);
+        std::swap(rnfo.mod_grad.alpha[0], rnfo.mod_grad.alpha[1]);
+        std::swap(rnfo.mod_grad.b_images[0], rnfo.mod_grad.b_images[1]);
+    }
     // Opacity belongs to this draw, independent of when the PNG was loaded.
     rnfo.mod_grad.solid[typ] = switchpts[0];
     if(typ == 0) rnfo.mod_grad.solid[1] = switchpts[2];
