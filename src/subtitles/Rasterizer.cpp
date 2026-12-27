@@ -778,71 +778,52 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
 
 ///////////////////////////////////////////////////////////////////////////
 
-static __forceinline void pixmix(DWORD *dst, DWORD color, DWORD alpha)
+// Blend once after combining shape, clip and paint opacity. The fourth
+// channel stores inverse alpha, so its source value is zero.
+static __forceinline void BlendPixel(DWORD* dst, DWORD color, DWORD opacity)
 {
-    // coverage alpha is 6-bit (0..64); add a rounding term so the >> 6 rounds
-    // to nearest instead of truncating, which otherwise darkens mid tones.
-    DWORD a = (((alpha) * (color >> 24) + (1 << 5)) >> 6) & 0xff;
-    DWORD ia = 256 - a;
-    a += 1;
-
-    DWORD tmp = (((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000) >> 24) & 0xFF;
-    *dst = ((((*dst & 0x00ff00ff) * ia + (color & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
-           | ((((*dst & 0x0000ff00) * ia + (color & 0x0000ff00) * a) & 0x00ff0000) >> 8)
-           | ((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000);
+    BYTE* channels = reinterpret_cast<BYTE*>(dst);
+    color &= 0xffffff;
+    for (int i = 0; i < 4; ++i, color >>= 8) {
+        channels[i] = static_cast<BYTE>(((color & 255) * opacity
+            + channels[i] * (255 - opacity) + 127) / 255);
+    }
 }
 
-static __forceinline void pixmix2(DWORD *dst, DWORD color, DWORD shapealpha, DWORD clipalpha)
+static __forceinline void pixmix(DWORD* dst, DWORD color, DWORD alpha)
 {
-    // shape*clip coverage is 12-bit (0..64*64); round to nearest on >> 12.
-    DWORD a = (((shapealpha) * (clipalpha) * (color >> 24) + (1 << 11)) >> 12) & 0xff;
-    DWORD ia = 256 - a;
-    a += 1;
+    BlendPixel(dst, color, (alpha * (color >> 24) + 32) >> 6);
+}
 
-    *dst = ((((*dst & 0x00ff00ff) * ia + (color & 0x00ff00ff) * a) & 0xff00ff00) >> 8)
-           | ((((*dst & 0x0000ff00) * ia + (color & 0x0000ff00) * a) & 0x00ff0000) >> 8)
-           | ((((*dst >> 8) & 0x00ff0000) * ia) & 0xff000000);
+static __forceinline void pixmix2(DWORD* dst, DWORD color, DWORD shapealpha, DWORD clipalpha)
+{
+    BlendPixel(dst, color, (shapealpha * clipalpha * (color >> 24) + 2048) >> 12);
 }
 
 #include <xmmintrin.h>
 #include <emmintrin.h>
 
+static __forceinline void BlendPixelSSE2(DWORD* dst, DWORD color, DWORD opacity)
+{
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(*dst), zero);
+    const __m128i s = _mm_unpacklo_epi8(_mm_cvtsi32_si128(color & 0xffffff), zero);
+    const __m128i sum = _mm_add_epi16(
+        _mm_mullo_epi16(d, _mm_set1_epi16(static_cast<short>(255 - opacity))),
+        _mm_mullo_epi16(s, _mm_set1_epi16(static_cast<short>(opacity))));
+    // Exact rounded division by 255 for 0..255*255.
+    const __m128i result = _mm_mulhi_epu16(_mm_add_epi16(sum, _mm_set1_epi16(128)), _mm_set1_epi16(257));
+    *dst = static_cast<DWORD>(_mm_cvtsi128_si32(_mm_packus_epi16(result, result)));
+}
+
 static __forceinline void pixmix_sse2(DWORD* dst, DWORD color, DWORD alpha)
 {
-    alpha = (((alpha) * (color >> 24) + (1 << 5)) >> 6) & 0xff;
-    color &= 0xffffff;
-
-    __m128i zero = _mm_setzero_si128();
-    __m128i a = _mm_set1_epi32(((alpha + 1) << 16) | (0x100 - alpha));
-    __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(*dst), zero);
-    __m128i s = _mm_unpacklo_epi8(_mm_cvtsi32_si128(color), zero);
-    __m128i r = _mm_unpacklo_epi16(d, s);
-
-    r = _mm_madd_epi16(r, a);
-    r = _mm_srli_epi32(r, 8);
-    r = _mm_packs_epi32(r, r);
-    r = _mm_packus_epi16(r, r);
-
-    *dst = (DWORD)_mm_cvtsi128_si32(r);
+    BlendPixelSSE2(dst, color, (alpha * (color >> 24) + 32) >> 6);
 }
 
 static __forceinline void pixmix2_sse2(DWORD* dst, DWORD color, DWORD shapealpha, DWORD clipalpha)
 {
-    DWORD alpha = (((shapealpha) * (clipalpha) * (color >> 24) + (1 << 11)) >> 12) & 0xff;
-    color &= 0xffffff;
-
-    __m128i zero = _mm_setzero_si128();
-    __m128i a = _mm_set1_epi32(((alpha + 1) << 16) | (0x100 - alpha));
-    __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(*dst), zero);
-    __m128i s = _mm_unpacklo_epi8(_mm_cvtsi32_si128(color), zero);
-    __m128i r = _mm_unpacklo_epi16(d, s);
-
-    r = _mm_madd_epi16(r, a);
-    r = _mm_srli_epi32(r, 8);
-    r = _mm_packs_epi32(r, r);
-    r = _mm_packus_epi16(r, r);
-
-    *dst = (DWORD)_mm_cvtsi128_si32(r);
+    BlendPixelSSE2(dst, color, (shapealpha * clipalpha * (color >> 24) + 2048) >> 12);
 }
 
 #include <mmintrin.h>
