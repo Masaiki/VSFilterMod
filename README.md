@@ -31,12 +31,16 @@ Scripts that worked around earlier rounding may need adjustments.
 * `\rnd` and `\jitter` use the final interpolated ranges in eighth-pixels.
   The jitter clock uses 100 ns ticks, so 33.9 ms gives 339,000 ticks.
   Numeric overrides that parse as infinity or NaN use zero.
-* `\be` rounds the final number of passes to the nearest nonnegative
-  integer, with halves rounded up. Replace `\be1.9` with `\be1` to keep
-  one pass. `\be0.5` now applies one pass.
+* `\be` applies whole passes followed by a fractional pass. `\be1.5`
+  differs from both `\be1` and `\be2`. Fractional strengths also survive
+  saving and reopening a style. `\blur0.33` leaves the gradient bounds
+  unchanged. If the effect cannot be allocated, the unblurred shape remains.
 * Constant gradients match solid colors and opacity during fades.
-  Direct BGR32 keeps its existing final blend. Reverse karaoke respects
-  the primary and secondary paints, including images.
+  Direct BGR32 rounds each layer once with a denominator of 255.
+  White at `\1a&H80&` over gray 128 now gives 191. Reverse karaoke
+  respects the primary and secondary paints, including images.
+* Flat paths skip perspective division. Only paths with depth use
+  the script-scaled focal length.
 * Image offsets animate before truncation to whole pixels. Omitting
   the target offsets in `\t` animates back to (0,0). PNG alpha and
   layer opacity multiply with nearest-integer rounding. Relative PNG
