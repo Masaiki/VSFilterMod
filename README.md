@@ -7,6 +7,42 @@ Usage
 * clip: Clip to process. Only YUV420P8, YUV420P10, YUV420P16 and RGB24 are supported.
 * accurate: 1: enable accurate render for 10/16bit (~2x slower). / 0: disable (default)
 
+MOD precision changes since d7e24cb
+=====
+
+These changes are shared with the VSFilterMod mode of xy-VSFilter.
+Scripts that worked around earlier rounding may need adjustments.
+
+* Fractional `\fs`, relative font sizes and `\fsvp` survive interpolation.
+  Vertical spacing truncates toward zero in eighth-pixels. GDI measures
+  and draws `\frs` at the same tenth of a degree.
+* `\k`, `\K`, `\kf` and `\ko` accumulate centiseconds in 100 ns ticks.
+  Two `\k1.25` tags give 25 ms. `\kt` sets the absolute karaoke time.
+  Explicit `\t` times use whole milliseconds. Nested transforms restore
+  the enclosing clock.
+* Motion runs in script space before positioning on the eighth-pixel grid.
+  Constant coordinates stay fixed through curves and radial motion.
+  Angles wrap after interpolation, preserving multi-turn animation.
+  Remove compensating offsets for rotation drift and stationary axes.
+* Rectangular clips round down after scaling. A left edge of 20.5 at
+  4× output starts at 82. `\movevc` offsets truncate toward zero at sampling.
+  Drawings and vector clips snap to 1/64 pixel after scaling. `\pbo` keeps
+  fractional values. Adjacent B-spline segments share the same endpoint.
+* `\rnd` and `\jitter` use the final interpolated ranges in eighth-pixels.
+  The jitter clock uses 100 ns ticks, so 33.9 ms gives 339,000 ticks.
+  Numeric overrides that parse as infinity or NaN use zero.
+* `\be` rounds the final number of passes to the nearest nonnegative
+  integer, with halves rounded up. Replace `\be1.9` with `\be1` to keep
+  one pass. `\be0.5` now applies one pass.
+* Constant gradients match solid colors and opacity during fades.
+  Direct BGR32 keeps its existing final blend. Reverse karaoke respects
+  the primary and secondary paints, including images.
+* Image offsets animate before truncation to whole pixels. Omitting
+  the target offsets in `\t` animates back to (0,0). PNG alpha and
+  layer opacity multiply with nearest-integer rounding. Relative PNG
+  names resolve in the last matching `[Graphics]` entry, the working
+  directory, the host resource directory, then the subtitle directory.
+
 Rendering changes since 990ae2b
 =====
 
