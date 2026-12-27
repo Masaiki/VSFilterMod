@@ -41,13 +41,15 @@
 namespace Plugin
 {
 
-class CFilter : public CAMThread, public CCritSec
+class CFilter : public CAMThread
 {
 private:
     CString m_fn;
+    FILETIME m_lastWrite = {};
 
 protected:
     float m_fps;
+    int m_CharSet = DEFAULT_CHARSET;
     CCritSec m_csSubLock;
     CComPtr<ISubPicQueue> m_pSubPicQueue;
     CComPtr<ISubPicProvider> m_pSubPicProvider;
@@ -55,6 +57,22 @@ protected:
 
     CSimpleTextSubtitle::YCbCrMatrix m_script_selected_yuv;
     CSimpleTextSubtitle::YCbCrRange m_script_selected_range;
+
+    // Parse into a new provider so a failed background read leaves the old frame usable.
+    bool LoadText(const CString& fn, int charset, CString* error = nullptr)
+    {
+        auto* text = new CRenderedTextSubtitle(&m_csSubLock);
+        CComPtr<ISubPicProvider> source = static_cast<ISubPicProvider*>(text);
+        if (!text->Open(fn, charset, CString(), error)) return false;
+
+        m_script_selected_yuv = text->m_eYCbCrMatrix;
+        m_script_selected_range = text->m_eYCbCrRange;
+        m_CharSet = charset;
+        m_pSubPicProvider = source;
+        m_pSubPicQueue.Release();
+        m_SubPicProviderId = 0;
+        return true;
+    }
 
 public:
     CFilter() : m_fps(-1), m_SubPicProviderId(0)
@@ -68,17 +86,20 @@ public:
 
     CString GetFileName()
     {
-        CAutoLock cAutoLock(this);
+        CAutoLock lock(&m_csSubLock);
         return m_fn;
     }
-    void SetFileName(CString fn)
+    void SetFileName(const CString& fn)
     {
-        CAutoLock cAutoLock(this);
+        WIN32_FILE_ATTRIBUTE_DATA info = {};
+        if (!fn.IsEmpty()) GetFileAttributesEx(fn, GetFileExInfoStandard, &info);
         m_fn = fn;
+        m_lastWrite = info.ftLastWriteTime;
     }
 
     bool Render(SubPicDesc& dst, REFERENCE_TIME rt, float fps)
     {
+        CAutoLock lock(&m_csSubLock);
         if(!m_pSubPicProvider)
             return(false);
 
@@ -117,75 +138,58 @@ public:
         return(true);
     }
 
-    DWORD ThreadProc()
+    void ReloadIfChanged(const CString& file)
     {
-        SetThreadPriority(m_hThread, THREAD_PRIORITY_LOWEST);
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!GetFileAttributesEx(file, GetFileExInfoStandard, &info)) return;
 
-        CAtlArray<HANDLE> handles;
-        handles.Add(GetRequestHandle());
+        CAutoLock lock(&m_csSubLock);
+        if (file != m_fn || !CompareFileTime(&info.ftLastWriteTime, &m_lastWrite)) return;
+        CComQIPtr<ISubStream> stream = m_pSubPicProvider;
+        if (!stream) return;
 
-        CString fn = GetFileName();
-        CFileStatus fs;
-        fs.m_mtime = 0;
-        CFileGetStatus(fn, fs);
-
-        while(1)
-        {
-            DWORD i = WaitForMultipleObjects(handles.GetCount(), handles.GetData(), FALSE, 1000);
-
-            if(WAIT_OBJECT_0 == i)
-            {
-                Reply(S_OK);
-                break;
-            }
-            else if(WAIT_OBJECT_0 + 1 >= i && i <= WAIT_OBJECT_0 + handles.GetCount())
-            {
-                if(FindNextChangeNotification(handles[i - WAIT_OBJECT_0]))
-                {
-                    CFileStatus fs2;
-                    fs2.m_mtime = 0;
-                    CFileGetStatus(fn, fs2);
-
-                    if(fs.m_mtime < fs2.m_mtime)
-                    {
-                        fs.m_mtime = fs2.m_mtime;
-
-                        if(CComQIPtr<ISubStream> pSubStream = m_pSubPicProvider)
-                        {
-                            CAutoLock cAutoLock(&m_csSubLock);
-                            pSubStream->Reload();
-                        }
-                    }
-                }
-            }
-            else if(WAIT_TIMEOUT == i)
-            {
-                CString fn2 = GetFileName();
-
-                if(fn != fn2)
-                {
-                    CPath p(fn2);
-                    p.RemoveFileSpec();
-                    HANDLE h = FindFirstChangeNotification(p, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
-                    if(h != INVALID_HANDLE_VALUE)
-                    {
-                        fn = fn2;
-                        handles.SetCount(1);
-                        handles.Add(h);
-                    }
-                }
-            }
-            else // if(WAIT_ABANDONED_0 == i || WAIT_FAILED == i)
-            {
-                break;
-            }
+        CLSID clsid;
+        if (SUCCEEDED(stream->GetClassID(&clsid)) && clsid == __uuidof(CRenderedTextSubtitle)) {
+            CFile snapshot;
+            if (!snapshot.Open(file, CFile::modeRead | CFile::shareDenyWrite)) return;
+            if (!GetFileTime(snapshot.m_hFile, nullptr, nullptr, &info.ftLastWriteTime)) return;
+            if (!LoadText(file, m_CharSet)) return;
+        } else if (FAILED(stream->Reload())) {
+            return;
         }
+        m_lastWrite = info.ftLastWriteTime;
+    }
 
-        m_hThread = 0;
-
-        for(ptrdiff_t i = 1; i < handles.GetCount(); i++)
-            FindCloseChangeNotification(handles[i]);
-
+    DWORD ThreadProc() override
+    {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        HANDLE handles[] = {GetRequestHandle(), INVALID_HANDLE_VALUE};
+        CString watched;
+        while (true) {
+            const DWORD count = handles[1] == INVALID_HANDLE_VALUE ? 1 : 2;
+            const DWORD result = WaitForMultipleObjects(count, handles, FALSE, 1000);
+            if (result == WAIT_OBJECT_0) break;
+            const CString file = GetFileName();
+            const bool watching = result == WAIT_TIMEOUT ||
+                (result == WAIT_OBJECT_0 + 1 && FindNextChangeNotification(handles[1]));
+            if (!watching || watched != file) {
+                if (handles[1] != INVALID_HANDLE_VALUE) {
+                    FindCloseChangeNotification(handles[1]);
+                    handles[1] = INVALID_HANDLE_VALUE;
+                }
+                watched.Empty();
+                if (!file.IsEmpty()) {
+                    CPath directory(file);
+                    directory.RemoveFileSpec();
+                    handles[1] = FindFirstChangeNotification(directory, FALSE,
+                        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+                    if (handles[1] != INVALID_HANDLE_VALUE) watched = file;
+                }
+            }
+            if (!file.IsEmpty()) ReloadIfChanged(file);
+        }
+        if (handles[1] != INVALID_HANDLE_VALUE) FindCloseChangeNotification(handles[1]);
+        Reply(S_OK);
         return 0;
     }
 };
@@ -200,6 +204,7 @@ public:
 
     bool Open(CString fn)
     {
+        CAutoLock lock(&m_csSubLock);
         SetFileName(_T(""));
         m_pSubPicProvider = NULL;
 
@@ -216,49 +221,19 @@ public:
 
 class CTextSubFilter : virtual public CFilter
 {
-    int m_CharSet;
-
 public:
-    CTextSubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET, float fps = -1)
-        : m_CharSet(CharSet)
+    explicit CTextSubFilter(float fps = -1) { m_fps = fps; }
+
+    int GetCharSet() const { return m_CharSet; }
+
+    bool Open(const CString& fn, int charset, CString* error = nullptr)
     {
-        m_fps = fps;
-        if(!fn.IsEmpty()) Open(fn, CharSet);
-    }
-
-    int GetCharSet()
-    {
-        return(m_CharSet);
-    }
-
-    bool Open(CString fn, int CharSet = DEFAULT_CHARSET)
-    {
-        SetFileName(_T(""));
-        m_pSubPicProvider = NULL;
-
-        if(!m_pSubPicProvider)
-        {
-            if(ssf::CRenderer* ssf = new ssf::CRenderer(&m_csSubLock))
-            {
-                m_pSubPicProvider = (ISubPicProvider*)ssf;
-                if(ssf->Open(CString(fn))) SetFileName(fn);
-                else m_pSubPicProvider = NULL;
-            }
-        }
-
-        if(!m_pSubPicProvider)
-        {
-            if(CRenderedTextSubtitle* rts = new CRenderedTextSubtitle(&m_csSubLock))
-            {
-                m_pSubPicProvider = (ISubPicProvider*)rts;
-                if(rts->Open(CString(fn), CharSet)) SetFileName(fn);
-                else m_pSubPicProvider = NULL;
-
-                m_script_selected_yuv = rts->m_eYCbCrMatrix;
-                m_script_selected_range = rts->m_eYCbCrRange;
-            }
-        }
-
+        CAutoLock lock(&m_csSubLock);
+        auto* ssf = new ssf::CRenderer(&m_csSubLock);
+        m_pSubPicProvider = static_cast<ISubPicProvider*>(ssf);
+        if (!ssf->Open(fn) && !LoadText(fn, charset, error))
+            m_pSubPicProvider.Release();
+        SetFileName(m_pSubPicProvider ? fn : CString());
         return !!m_pSubPicProvider;
     }
 };
@@ -342,7 +317,9 @@ class CTextSubVirtualDubFilter : public CTextSubFilter, public CVirtualDubFilter
 {
 public:
     CTextSubVirtualDubFilter(CString fn = _T(""), int CharSet = DEFAULT_CHARSET)
-        : CTextSubFilter(fn, CharSet) {}
+    {
+        if (!fn.IsEmpty()) Open(fn, CharSet);
+    }
 
     int ConfigProc(VDXFilterActivation* fa, const VDXFilterFunctions* ff, VDXHWND hwnd)
     {
@@ -367,7 +344,10 @@ public:
 #endif
         if(fd.DoModal() != IDOK) return 1;
 
-        return Open(fd.GetPathName(), fd.m_pOFN->lCustData) ? 0 : 1;
+        CString error;
+        if (Open(fd.GetPathName(), static_cast<int>(fd.m_pOFN->lCustData), &error)) return 0;
+        if (!error.IsEmpty()) AfxMessageBox(error, MB_OK | MB_ICONERROR);
+        return 1;
     }
 
     void StringProc(const VDXFilterActivation* fa, const VDXFilterFunctions* ff, char* str)
@@ -601,15 +581,19 @@ class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
     CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1)
-        : CTextSubFilter(CString(fn), CharSet, fps)
+        : CTextSubFilter(fps)
         , CAvisynthFilter(c, env)
     {
-        if(!m_pSubPicProvider)
+        CString error;
+        if (!Open(CString(fn), CharSet, &error)) {
 #ifdef _VSMOD
-            env->ThrowError("TextSubMod: Can't open \"%s\"", fn);
+            const char* name = "TextSubMod";
 #else
-            env->ThrowError("TextSub: Can't open \"%s\"", fn);
+            const char* name = "TextSub";
 #endif
+            if (!error.IsEmpty()) env->ThrowError("%s: %s (%s)", name, CStringA(error).GetString(), fn);
+            env->ThrowError("%s: Can't open \"%s\"", name, fn);
+        }
     }
 };
 
@@ -744,15 +728,19 @@ class CTextSubAvisynthFilter : public CTextSubFilter, public CAvisynthFilter
 {
 public:
     CTextSubAvisynthFilter(PClip c, IScriptEnvironment* env, const char* fn, int CharSet = DEFAULT_CHARSET, float fps = -1, VFRTranslator *vfr = 0) //vfr patch
-        : CTextSubFilter(CString(fn), CharSet, fps)
+        : CTextSubFilter(fps)
         , CAvisynthFilter(c, env, vfr)
     {
-        if(!m_pSubPicProvider)
+        CString error;
+        if (!Open(CString(fn), CharSet, &error)) {
 #ifdef _VSMOD
-            env->ThrowError("TextSubMod: Can't open \"%s\"", fn);
+            const char* name = "TextSubMod";
 #else
-            env->ThrowError("TextSub: Can't open \"%s\"", fn);
+            const char* name = "TextSub";
 #endif
+            if (!error.IsEmpty()) env->ThrowError("%s: %s (%s)", name, CStringA(error).GetString(), fn);
+            env->ThrowError("%s: Can't open \"%s\"", name, fn);
+        }
     }
 };
 
@@ -859,13 +847,6 @@ namespace VapourSynth {
 #include <VapourSynth.h>
 #include <VSHelper.h>
 
-    class CTextSubVapourSynthFilter : public CTextSubFilter {
-    public:
-        CTextSubVapourSynthFilter(const wchar_t * file, const int charset, const float fps, int * error) : CTextSubFilter(CString(file), charset, fps) {
-            *error = !m_pSubPicProvider ? 1 : 0;
-        }
-    };
-
     class CVobSubVapourSynthFilter : public CVobSubFilter {
     public:
         CVobSubVapourSynthFilter(const wchar_t * file, int * error) : CVobSubFilter(CString(file)) {
@@ -878,7 +859,7 @@ namespace VapourSynth {
         const VSVideoInfo * vi;
         float fps;
         VFRTranslator * vfr;
-        CTextSubVapourSynthFilter * textsub;
+        CTextSubFilter * textsub;
         CVobSubVapourSynthFilter * vobsub;
         bool accurate16bit;
     };
@@ -1300,16 +1281,8 @@ namespace VapourSynth {
         }
 
         const char* _file = vsapi->propGetData(in, "file", 0, nullptr);
-        int size = MultiByteToWideChar(CP_UTF8, 0, _file, -1, nullptr, 0);
-        wchar_t* file = new wchar_t[size];
-        MultiByteToWideChar(CP_UTF8, 0, _file, -1, file, size);
-        if (!PathFileExistsW(file))
-        {
-            delete[] file;
-            size = MultiByteToWideChar(CP_ACP, 0, _file, -1, nullptr, 0);
-            file = new wchar_t[size];
-            MultiByteToWideChar(CP_ACP, 0, _file, -1, file, size);
-        }
+        CStringW file(CA2W(_file, CP_UTF8));
+        if (!PathFileExistsW(file)) file = CA2W(_file, CP_ACP);
 
         int charset = int64ToIntS(vsapi->propGetInt(in, "charset", 0, &err));
         if (err)
@@ -1330,15 +1303,17 @@ namespace VapourSynth {
             return;
         }
 
-        if (filterName == "TextSubMod")
-            d.textsub = new CTextSubVapourSynthFilter { file, charset, fps, &err };
-        else
+        CString error;
+        if (filterName == "TextSubMod") {
+            d.textsub = new CTextSubFilter(fps);
+            err = !d.textsub->Open(file, charset, &error);
+        } else {
             d.vobsub = new CVobSubVapourSynthFilter { file, &err };
+        }
         if (err) {
-            vsapi->setError(out, (filterName + ": can't open " + _file).c_str());
-            vsapi->freeNode(d.node);
-            delete d.textsub;
-            delete d.vobsub;
+            if (!error.IsEmpty()) vsapi->setError(out, CT2A(error, CP_UTF8));
+            else vsapi->setError(out, (filterName + ": can't open " + _file).c_str());
+            vsfilterFree(ud.release(), core, vsapi);
             return;
         }
 
@@ -1347,7 +1322,6 @@ namespace VapourSynth {
             d.accurate16bit = false;
 
         vsapi->createFilter(in, out, static_cast<const char *>(userData), vsfilterInit, vsfilterGetFrame, vsfilterFree, fmParallelRequests, 0, ud.release(), core);
-        delete[] file;
     }
 
     //////////////////////////////////////////
