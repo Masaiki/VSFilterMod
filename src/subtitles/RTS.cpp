@@ -119,7 +119,7 @@ bool CWord::Append(CWord* w)
        || m_jitterPeriod != w->m_jitterPeriod
 #endif
        || m_fLineBreak || w->m_fLineBreak
-       || w->m_kstart != w->m_kend || m_ktype != w->m_ktype) return(false);
+       || w->m_startsSyllable || w->m_kstart != w->m_kend || m_ktype != w->m_ktype) return(false);
 
     m_fWhiteSpaceChar = m_fWhiteSpaceChar && w->m_fWhiteSpaceChar;
     m_str += w->m_str;
@@ -1890,6 +1890,9 @@ void CRenderedTextSubtitle::AddWord(CSubtitle* sub, CWord* word)
     if(word->m_style.mod_jitter.enabled && ticks >= 1 && ticks < static_cast<double>(LLONG_MAX))
         word->m_jitterPeriod = static_cast<REFERENCE_TIME>(round(ticks));
 #endif
+    // An explicit syllable may have zero duration, just like a continuation.
+    word->m_startsSyllable = m_pendingSyllable;
+    m_pendingSyllable = false;
     sub->m_words.AddTail(word);
     m_kstart = KaraokeEndMs();
 }
@@ -2507,6 +2510,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         else if(cmd == L"kt" || cmd == L"kf" || cmd == L"K" || cmd == L"ko" || cmd == L"k")
         {
 #ifdef _VSMOD
+            m_pendingSyllable = true;
             const REFERENCE_TIME ticks = KaraokeTicks(ParseTagNumber(p));
 #else
             const REFERENCE_TIME ticks = wcstol(p, NULL, 10) * 100000LL;
@@ -2905,6 +2909,9 @@ bool CRenderedTextSubtitle::ParseHtmlTag(CSubtitle* sub, CStringW str, STSStyle&
     {
         m_ktype = 1;
         m_kstart = KaraokeEndMs();
+#ifdef _VSMOD
+        m_pendingSyllable = true;
+#endif
         m_kEndTicks += wcstol(params[0], NULL, 10) * 10000LL; // HTML uses milliseconds.
     }
     else
@@ -3024,6 +3031,7 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
     m_animAccel = 1;
     m_ktype = m_kstart = 0;
     m_kEndTicks = 0;
+    m_pendingSyllable = false;
     m_nPolygon = 0;
     m_polygonBaselineOffset = 0;
 #ifdef _VSMOD // patch m004. gradient colors

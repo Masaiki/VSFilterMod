@@ -65,6 +65,7 @@ public:
     bool isOpaqueBox;
 
     int m_ktype, m_kstart, m_kend;
+    bool m_startsSyllable = false;
 
     int m_width, m_ascent, m_descent;
 
@@ -269,6 +270,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     double m_animAccel;
     int m_ktype, m_kstart;
     REFERENCE_TIME m_kEndTicks;
+    bool m_pendingSyllable;
     int KaraokeEndMs() const { return static_cast<int>(m_kEndTicks / 10000); }
 #ifdef _VSMOD
     // Keep fractional tag values out of the public STSStyle layout.
