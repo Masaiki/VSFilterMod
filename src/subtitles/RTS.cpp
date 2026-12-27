@@ -2298,11 +2298,22 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 }
 
 #ifdef _VSMOD
+                // Multiply before dividing to preserve exact pixel boundaries.
+                const CSize size = sub->m_relativeTo == 1 ? m_vidrect.Size() : m_size;
+                auto edge = [&](int i, double current) {
+                    const bool x = i % 2 == 0;
+                    const double target = ParseTagNumber(params[i]);
+                    const int extent = (x ? size.cx : size.cy) >> 3;
+                    const int res = x ? m_dstScreenSize.cx : m_dstScreenSize.cy;
+                    const double scaled = res > 0 && !(m_doOverrideStyle && m_pStyleOverride)
+                        ? target * extent / res : target * (x ? sub->m_scalex : sub->m_scaley);
+                    return CalcAnimation(scaled + (x ? o.x : o.y), current, fAnimate);
+                };
                 auto& clip = sub->m_clip;
-                clip.left   = CalcAnimation(sub->m_scalex * ParseTagNumber(params[0]) + o.x, clip.left, fAnimate);
-                clip.top    = CalcAnimation(sub->m_scaley * ParseTagNumber(params[1]) + o.y, clip.top, fAnimate);
-                clip.right  = CalcAnimation(sub->m_scalex * ParseTagNumber(params[2]) + o.x, clip.right, fAnimate);
-                clip.bottom = CalcAnimation(sub->m_scaley * ParseTagNumber(params[3]) + o.y, clip.bottom, fAnimate);
+                clip.left   = edge(0, clip.left);
+                clip.top    = edge(1, clip.top);
+                clip.right  = edge(2, clip.right);
+                clip.bottom = edge(3, clip.bottom);
 #else
                 CRect r;
                 r.SetRect(
@@ -2934,6 +2945,11 @@ double CRenderedTextSubtitle::CalcAnimation(double dst, double src, bool fAnimat
         if(m_time < s) dst = src;
         else if(s <= m_time && m_time < e)
         {
+#ifdef _VSMOD
+            // A linear edge at an exact integer must survive subsequent flooring.
+            if(m_animAccel == 1)
+                return src + (dst - src) * (double(m_time) - s) / (double(e) - s);
+#endif
             double t = pow(1.0 * (m_time - s) / (e - s), m_animAccel);
             dst = (1 - t) * src + t * dst;
         }
