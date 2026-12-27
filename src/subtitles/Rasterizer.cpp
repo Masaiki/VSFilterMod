@@ -27,16 +27,6 @@
 #include "Rasterizer.h"
 #include "SeparableFilter.h"
 
-#ifndef _MAX	/* avoid collision with common (nonconforming) macros */
-#define _MAX	(max)
-#define _MIN	(min)
-#define _IMPL_MAX max
-#define _IMPL_MIN min
-#else
-#define _IMPL_MAX _MAX
-#define _IMPL_MIN _MIN
-#endif
-
 int Rasterizer::GetKaraokeDivider(double progress) const
 {
     // Scan conversion includes both endpoints. Padding moves the origin
@@ -572,126 +562,49 @@ bool Rasterizer::ScanConvert()
 
 using namespace std;
 
-void Rasterizer::_OverlapRegion(tSpanBuffer& dst, tSpanBuffer& src, int dx, int dy)
+void Rasterizer::_OverlapRegion(tSpanBuffer& dst, const tSpanBuffer& src, int dx, int dy)
 {
-    tSpanBuffer temp;
+    tSpanBuffer previous;
+    previous.swap(dst);
+    dst.reserve(previous.size() + src.size());
 
-    temp.reserve(dst.size() + src.size());
-
-    dst.swap(temp);
-
-    tSpanBuffer::iterator itA = temp.begin();
-    tSpanBuffer::iterator itAE = temp.end();
-    tSpanBuffer::iterator itB = src.begin();
-    tSpanBuffer::iterator itBE = src.end();
-
-    // Don't worry -- even if dy<0 this will still work! // G: hehe, the evil twin :)
-
-    unsigned __int64 offset1 = (((__int64)dy) << 32) - dx;
-    unsigned __int64 offset2 = (((__int64)dy) << 32) + dx;
-
-    while(itA != itAE && itB != itBE)
+    // Widening preserves the packed (y, x) order but can make adjacent
+    // source spans overlap. Count each subpixel only once.
+    const auto row = static_cast<unsigned __int64>(dy) << 32;
+    const auto leftOffset = row - dx;
+    const auto rightOffset = row + dx;
+    auto existing = previous.cbegin();
+    auto source = src.begin();
+    while(source != src.end())
     {
-        if((*itB).first + offset1 < (*itA).first)
+        auto start = source->first + leftOffset;
+        auto end = source->second + rightOffset;
+        ++source;
+        while(existing != previous.cend() && existing->second < start)
+            dst.push_back(*existing++);
+        if(existing != previous.cend())
+            start = min(start, existing->first);
+
+        // Either input can extend this run into the next span of the other.
+        for(;;)
         {
-            // B span is earlier.  Use it.
-
-            unsigned __int64 x1 = (*itB).first + offset1;
-            unsigned __int64 x2 = (*itB).second + offset2;
-
-            ++itB;
-
-            // B spans don't overlap, so begin merge loop with A first.
-
-            for(;;)
+            while(source != src.end() && source->first + leftOffset <= end)
             {
-                // If we run out of A spans or the A span doesn't overlap,
-                // then the next B span can't either (because B spans don't
-                // overlap) and we exit.
-
-                if(itA == itAE || (*itA).first > x2)
-                    break;
-
-                do
-                {
-                    x2 = _MAX(x2, (*itA++).second);
-                }
-                while(itA != itAE && (*itA).first <= x2);
-
-                // If we run out of B spans or the B span doesn't overlap,
-                // then the next A span can't either (because A spans don't
-                // overlap) and we exit.
-
-                if(itB == itBE || (*itB).first + offset1 > x2)
-                    break;
-
-                do
-                {
-                    x2 = _MAX(x2, (*itB++).second + offset2);
-                }
-                while(itB != itBE && (*itB).first + offset1 <= x2);
+                end = max(end, source->second + rightOffset);
+                ++source;
             }
-
-            // Flush span.
-
-            dst.push_back(tSpan(x1, x2));
-        }
-        else
-        {
-            // A span is earlier.  Use it.
-
-            unsigned __int64 x1 = (*itA).first;
-            unsigned __int64 x2 = (*itA).second;
-
-            ++itA;
-
-            // A spans don't overlap, so begin merge loop with B first.
-
-            for(;;)
+            if(existing == previous.cend() || existing->first > end)
+                break;
+            do
             {
-                // If we run out of B spans or the B span doesn't overlap,
-                // then the next A span can't either (because A spans don't
-                // overlap) and we exit.
-
-                if(itB == itBE || (*itB).first + offset1 > x2)
-                    break;
-
-                do
-                {
-                    x2 = _MAX(x2, (*itB++).second + offset2);
-                }
-                while(itB != itBE && (*itB).first + offset1 <= x2);
-
-                // If we run out of A spans or the A span doesn't overlap,
-                // then the next B span can't either (because B spans don't
-                // overlap) and we exit.
-
-                if(itA == itAE || (*itA).first > x2)
-                    break;
-
-                do
-                {
-                    x2 = _MAX(x2, (*itA++).second);
-                }
-                while(itA != itAE && (*itA).first <= x2);
+                end = max(end, existing->second);
+                ++existing;
             }
-
-            // Flush span.
-
-            dst.push_back(tSpan(x1, x2));
+            while(existing != previous.cend() && existing->first <= end);
         }
+        dst.emplace_back(start, end);
     }
-
-    // Copy over leftover spans.
-
-    while(itA != itAE)
-        dst.push_back(*itA++);
-
-    while(itB != itBE)
-    {
-        dst.push_back(tSpan((*itB).first + offset1, (*itB).second + offset2));
-        ++itB;
-    }
+    dst.insert(dst.end(), existing, previous.cend());
 }
 
 bool Rasterizer::CreateWidenedRegion(int rx, int ry)
@@ -703,8 +616,6 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
 
     if(ry > 0)
     {
-        // Do a half circle.
-        // _OverlapRegion mirrors this so both halves are done.
         for(ptrdiff_t y = -ry; y <= ry; ++y)
         {
             int x = (int)(0.5 + sqrt(float(ry * ry - y * y)) * float(rx) / float(ry));
@@ -714,8 +625,6 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
     }
     else if(ry == 0 && rx > 0)
     {
-        // There are artifacts if we don't make at least two overlaps of the line, even at same Y coord
-        _OverlapRegion(mWideOutline, mOutline, rx, 0);
         _OverlapRegion(mWideOutline, mOutline, rx, 0);
     }
 

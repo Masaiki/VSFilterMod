@@ -200,6 +200,9 @@ static ModRotation ModRotationAt(double degrees)
     return {cos(angle), sin(angle)};
 }
 
+// Reassociating the distortion and projection steps can move a point
+// across a 1/64-pixel boundary before scan conversion.
+#pragma float_control(precise, on, push)
 #endif
 
 void CWord::Transform(CPoint org)
@@ -562,6 +565,10 @@ void CWord::Transform(CPoint org)
         }
     }
 }
+
+#ifdef _VSMOD
+#pragma float_control(pop)
+#endif
 
 bool CWord::CreateOpaqueBox()
 {

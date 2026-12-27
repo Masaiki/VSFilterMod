@@ -44,6 +44,10 @@ Scripts that worked around earlier rounding may need adjustments.
   directory, the host resource directory, then the subtitle directory.
 * Static rotations use a more accurate value of π. Edges and multicolor
   gradients may differ slightly from reference frames made with older builds.
+* Transforms preserve the order of floating-point operations before rounding
+  to the 1/64-pixel grid. This can change antialiased edges with `\distort`.
+* Overlapping outlines within a glyph or drawing count each subpixel once.
+  This removes dark spots where thick outlines meet between thin strokes.
 * Explicit karaoke boundaries survive even if the duration rounds to zero.
   A full-width rectangular clip includes the last output column.
 * A transform selects its image at the start time and animates the offsets.
