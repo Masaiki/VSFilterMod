@@ -3294,6 +3294,13 @@ static CPoint InterpolatePosition(const Effect& effect, int time, int duration, 
     const ModPoint point = ModMotionSample{time, start, end}.Position(effect.motion);
     return CPoint(int(point.x * scaleX * target.x), int(point.y * scaleY * target.y));
 }
+
+// Keep fractional edges through the final division. A rounded reciprocal
+// can put even the full canvas one pixel short after floor().
+static int OutputClipEdge(double edge, int output, int layout)
+{
+    return int(floor(edge * output / layout));
+}
 #pragma float_control(pop)
 #endif
 
@@ -3363,9 +3370,9 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
 
 #ifdef _VSMOD
         const auto& clip = s->m_clip;
-        const auto outputX = [&](double x) { return int(floor(x * spd.w / (m_size.cx >> 3))); };
-        const auto outputY = [&](double y) { return int(floor(y * spd.h / (m_size.cy >> 3))); };
-        CRect clipRect(outputX(clip.left), outputY(clip.top), outputX(clip.right), outputY(clip.bottom));
+        const int width = m_size.cx >> 3, height = m_size.cy >> 3;
+        CRect clipRect(OutputClipEdge(clip.left, spd.w, width), OutputClipEdge(clip.top, spd.h, height),
+                       OutputClipEdge(clip.right, spd.w, width), OutputClipEdge(clip.bottom, spd.h, height));
         clipRect &= CRect(0, 0, spd.w, spd.h);
 #else
         CRect clipRect = s->m_clip;
