@@ -3464,7 +3464,7 @@ LOGFONTW& operator <<= (LOGFONTW& lfw, STSStyle& s)
 
 CString& operator <<= (CString& style, STSStyle& s)
 {
-    style.Format(_T("%d;%d;%d;%d;%d;%d;%f;%f;%f;%f;0x%06x;0x%06x;0x%06x;0x%06x;0x%02x;0x%02x;0x%02x;0x%02x;%d;%s;%f;%f;%f;%f;%d;%d;%d;%d;%d;%f;%f;%f;%f;%d"),
+    style.Format(_T("%d;%d;%d;%d;%d;%d;%f;%f;%f;%f;0x%06x;0x%06x;0x%06x;0x%06x;0x%02x;0x%02x;0x%02x;0x%02x;%d;%s;%f;%f;%f;%f;%d;%d;%d;%d;%f;%f;%f;%f;%f;%d"),
                  s.marginRect.left, s.marginRect.right, s.marginRect.top, s.marginRect.bottom,
                  s.scrAlignment, s.borderStyle,
                  s.outlineWidthX, s.outlineWidthY, s.shadowDepthX, s.shadowDepthY,
@@ -3512,7 +3512,7 @@ STSStyle& operator <<= (STSStyle& s, CString& style)
             s.fItalic = !!GetInt(str, ';');
             s.fUnderline = !!GetInt(str, ';');
             s.fStrikeOut = !!GetInt(str, ';');
-            s.fBlur = GetInt(str, ';');
+            s.fBlur = GetFloat(str, ';');
             s.fGaussianBlur = GetFloat(str, ';');
             s.fontAngleZ = GetFloat(str, ';');
             s.fontAngleX = GetFloat(str, ';');

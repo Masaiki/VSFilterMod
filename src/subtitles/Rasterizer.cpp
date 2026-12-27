@@ -21,13 +21,13 @@
 
 #include "stdafx.h"
 #include <string.h>
-#include <math.h>
+#include <cmath>
 #include <vector>
 #include <algorithm>
 #include <memory>
 #include <new>
 #include "Rasterizer.h"
-#include "SeparableFilter.h"
+#include <emmintrin.h>
 
 int Rasterizer::GetKaraokeDivider(double progress) const
 {
@@ -640,7 +640,141 @@ void Rasterizer::DeleteOutlines()
     mOutline.clear();
 }
 
-bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
+// Match xy's coefficient evaluation and convolution in builds using /fp:fast.
+#pragma float_control(precise, on, push)
+namespace
+{
+struct GaussianTap
+{
+    int offset;
+    float weight;
+};
+
+template<class Sample>
+float GaussianSample(const Sample* src, int length, int stride, int center,
+                     const GaussianTap* taps, int count)
+{
+    __m128 sum = _mm_setzero_ps();
+    for (int i = 0; i < count; ++i) {
+        const int pos = center + taps[i].offset;
+        if (pos >= 0 && pos < length) {
+            sum = _mm_add_ss(sum, _mm_mul_ss(_mm_set_ss(static_cast<float>(src[pos * stride])),
+                                            _mm_set_ss(taps[i].weight)));
+        }
+    }
+    return _mm_cvtss_f32(sum);
+}
+
+bool GaussianBlur(BYTE* plane, int pitch, int width, int height,
+                  int radius, int edge_pad, double sigma)
+{
+    const int count = 2 * radius + 1;
+    const int expanded_width = width + 2 * radius;
+    if (expanded_width > INT_MAX / int(sizeof(float)) / height) return false;
+    std::unique_ptr<GaussianTap[]> taps(new (std::nothrow) GaussianTap[count]);
+    std::unique_ptr<float[]> horizontal(new (std::nothrow) float[expanded_width * height]);
+    if (!taps || !horizontal) return false;
+
+    taps[radius] = {0, 1.0f};
+    const double exp_a = exp(-1 / (sigma * sigma * 2));
+    double weight = 1.0;
+    double factor = exp_a;
+    const double step = factor * factor;
+    double volume = weight;
+    for (int i = 1; i <= radius; ++i) {
+        weight *= factor;
+        factor *= step;
+        taps[radius - i] = {-i, static_cast<float>(weight)};
+        taps[radius + i] = {i, static_cast<float>(weight)};
+        volume += weight;
+        volume += weight;
+    }
+    for (int i = 0; i < count; ++i) taps[i].weight /= volume;
+    // xy accumulates four taps in order 0, 2, 1, 3. Its three-tap path
+    // uses natural order. Keep the same sums at byte rounding boundaries.
+    if (count > 3) {
+        for (int i = 0; i + 2 < count; i += 4) std::swap(taps[i + 1], taps[i + 2]);
+    }
+
+    BYTE* dst = plane + edge_pad * pitch + 2 * edge_pad;
+    const BYTE* src = dst + radius * pitch + 2 * radius;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < expanded_width; ++x) {
+            horizontal[y * expanded_width + x] = GaussianSample(src + y * pitch, width, 2,
+                x - radius, taps.get(), count);
+        }
+    }
+    for (int y = 0; y < height + 2 * radius; ++y) {
+        for (int x = 0; x < expanded_width; ++x) {
+            const float value = GaussianSample(horizontal.get() + x, height, expanded_width,
+                y - radius, taps.get(), count);
+            // xy uses round-to-even in complete SIMD blocks and half-up in the tail.
+            dst[y * pitch + 2 * x] = x < (expanded_width & ~15)
+                ? static_cast<BYTE>(_mm_cvtss_si32(_mm_set_ss(value)))
+                : static_cast<BYTE>(value + 0.5);
+        }
+    }
+    return true;
+}
+
+void FractionalEdgeBlur(BYTE* plane, int lines, int length, int line_stride,
+                        int pixel_stride, int edge_weight)
+{
+    const int center_weight = 256 - 2 * edge_weight;
+    for (int line = 0; line < lines; ++line) {
+        BYTE* row = plane + line * line_stride;
+        int left = 0;
+        for (int x = 0; x < length; ++x) {
+            BYTE& pixel = row[x * pixel_stride];
+            const int center = pixel;
+            const int right = x + 1 < length ? row[(x + 1) * pixel_stride] : 0;
+            const int sum = (left + right) * edge_weight + center * center_weight;
+            pixel = static_cast<BYTE>((sum + 127 + ((sum >> 8) & 1)) >> 8);
+            left = center;
+        }
+    }
+}
+
+bool EdgeBlur(BYTE* plane, int pitch, int width, int height, float strength)
+{
+    const int passes = static_cast<int>(strength);
+    if (passes && width >= 3 && height >= 3) {
+        // An integer pass truncates once after the full 3x3 [1 2 1] filter
+        // and leaves the outer pixels intact. Keep the sums of the preceding rows.
+        std::unique_ptr<WORD[]> rows(new (std::nothrow) WORD[2 * width]);
+        if (!rows) return false;
+        WORD* previous = rows.get();
+        WORD* pair = previous + width;
+        auto horizontal_sum = [](const BYTE* pixel) { return pixel[-2] + 2 * *pixel + pixel[2]; };
+        for (int pass = 0; pass < passes; ++pass) {
+            for (int x = 1; x < width - 1; ++x) {
+                previous[x] = horizontal_sum(plane + 2 * x + pitch);
+                pair[x] = previous[x] + horizontal_sum(plane + 2 * x);
+            }
+            for (int y = 2; y < height; ++y) {
+                const BYTE* src = plane + y * pitch;
+                BYTE* dst = plane + (y - 1) * pitch;
+                for (int x = 1; x < width - 1; ++x) {
+                    const int current = horizontal_sum(src + 2 * x);
+                    const int sum = previous[x] + current;
+                    dst[2 * x] = static_cast<BYTE>((pair[x] + sum) >> 4);
+                    previous[x] = current;
+                    pair[x] = sum;
+                }
+            }
+        }
+    }
+    const float fraction = strength - passes;
+    const int edge_weight = static_cast<int>(256 * fraction / (1 + 3 * fraction));
+    if (edge_weight) {
+        FractionalEdgeBlur(plane, height, width, pitch, 2, edge_weight);
+        FractionalEdgeBlur(plane, width, height, 2, pitch, edge_weight);
+    }
+    return true;
+}
+}
+
+bool Rasterizer::Rasterize(int xsub, int ysub, float fBlur, double fGaussianBlur)
 {
     _TrashOverlay();
 
@@ -650,41 +784,42 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
     xsub &= 7;
     ysub &= 7;
 
-    int64_t padding = 0;
-    if (!mWideOutline.empty() || fBlur || fGaussianBlur > 0) {
-        int64_t blur = fBlur ? 8 : 0;
-        if (fGaussianBlur > 0) {
-            const double radius = fGaussianBlur * 3 * 8 + 0.5;
-            if (radius > INT_MAX) return false;
-            blur += static_cast<int>(radius) | 1;
-        }
-        padding = ((int64_t(mWideBorder) + 7) & ~7LL) + ((blur + 7) & ~7LL);
+    const bool has_outline = !mWideOutline.empty();
+    const int64_t outline_pad = has_outline ? (int64_t(mWideBorder) + 7) & ~7LL : 0;
+    int gaussian_radius = 0;
+    if (fGaussianBlur > (fBlur > 0 ? 0.0 : 0.333333f)) {
+        const double kernel_width = ceil(fGaussianBlur * 3);
+        if (!(kernel_width <= INT_MAX / 8)) return false;
+        gaussian_radius = static_cast<int>(kernel_width) / 2;
+    }
+    int edge_pad = 0;
+    if (fBlur > 0) {
+        if (!(fBlur < double(INT_MAX))) return false;
+        edge_pad = static_cast<int>(std::sqrt(fBlur * 0.25f) + 0.5);
     }
 
-    // Two interleaved bytes per pixel. Draw and blur use signed int offsets.
-    const int64_t width = ((mWidth + 2 * padding + xsub + 7) >> 3) + 1;
-    const int64_t height = ((mHeight + 2 * padding + 14) >> 3) + 1;
-    if (padding < 0 || width > INT_MAX / 2 / height ||
+    // The spans can be rasterized with the final combined padding. Gaussian
+    // filtering still sees the original raster and guard row, before be padding.
+    const int64_t raster_width = mWidth + 2 * outline_pad + xsub;
+    const int64_t raster_height = mHeight + 2 * outline_pad;
+    const int blur_pad = gaussian_radius + edge_pad;
+    const int64_t padding = outline_pad + 8LL * blur_pad;
+    if (padding < 0 || raster_width + 16LL * blur_pad > INT_MAX ||
+        raster_height + 16LL * blur_pad > INT_MAX ||
         mPathOffsetX - padding - xsub < INT_MIN ||
         mPathOffsetY - padding - ysub < INT_MIN) return false;
-    const int pitch = static_cast<int>(2 * width);
-    const int bytes = pitch * static_cast<int>(height);
-
-    std::unique_ptr<byte[]> buffer(new (std::nothrow) byte[bytes]());
+    const int source_width = static_cast<int>((raster_width + 7) >> 3) + 1;
+    const int source_height = static_cast<int>((raster_height + 14) >> 3) + 1;
+    const int width = source_width + 2 * blur_pad;
+    const int height = source_height + 2 * blur_pad;
+    // Draw and blur address the interleaved plane with signed int offsets.
+    if (width > INT_MAX / 2 / height) return false;
+    const int pitch = 2 * width;
+    std::unique_ptr<byte[]> buffer(new (std::nothrow) byte[pitch * height]());
     if (!buffer) return false;
-    std::unique_ptr<byte[]> scratch;
-    if (fGaussianBlur > 0 || (fBlur > 0 && width >= 3 && height >= 3)) {
-        scratch.reset(new (std::nothrow) byte[bytes]);
-        if (!scratch) return false;
-    }
 
     xsub += static_cast<int>(padding);
     ysub += static_cast<int>(padding);
-    mOffsetX = mPathOffsetX - xsub;
-    mOffsetY = mPathOffsetY - ysub;
-    mOverlayWidth = static_cast<int>(width);
-    mOverlayHeight = static_cast<int>(height);
-    mpOverlayBuffer = buffer.release();
 
     // Are we doing a border?
 
@@ -705,7 +840,7 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
             {
                 size_t first = x1 >> 3;
                 size_t last = (x2 - 1) >> 3;
-                byte* dst = mpOverlayBuffer + 2 * (mOverlayWidth * (y >> 3) + first) + i;
+                byte* dst = buffer.get() + pitch * (y >> 3) + 2 * first + i;
 
                 if(first == last)
                     *dst += x2 - x1;
@@ -726,55 +861,19 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
         }
     }
 
-    // Do some gaussian blur magic
-    if(fGaussianBlur > 0)
-    {
-        GaussianKernel filter(fGaussianBlur);
-        if (!filter.kernel || filter.divisor <= 0) {
-            _TrashOverlay();
-            return false;
-        }
-        if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width)
-        {
-            byte* tmp = scratch.get();
-            int border = !mWideOutline.empty() ? 1 : 0;
+    byte* plane = buffer.get() + (has_outline ? 1 : 0);
+    if (gaussian_radius && !GaussianBlur(plane, pitch, source_width, source_height,
+                                         gaussian_radius, edge_pad, fGaussianBlur)) return false;
+    if (fBlur > 0 && !EdgeBlur(plane, pitch, width, height, fBlur)) return false;
 
-            byte *src = mpOverlayBuffer + border;
-
-            SeparableFilterX<2>(src, tmp, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor);
-            SeparableFilterY<2>(tmp, src, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor);
-        }
-    }
-
-    // If we're blurring, do a 3x3 box blur
-    // Can't do it on subpictures smaller than 3x3 pixels
-    for(int pass = 0; pass < fBlur; pass++)
-    {
-        if(mOverlayWidth >= 3 && mOverlayHeight >= 3)
-        {
-            byte* tmp = scratch.get();
-            memcpy(tmp, mpOverlayBuffer, bytes);
-
-            int border = !mWideOutline.empty() ? 1 : 0;
-
-            // This could be done in a separated way and win some speed
-            for(ptrdiff_t j = 1; j < mOverlayHeight - 1; j++)
-            {
-                byte* src = tmp + pitch * j + 2 + border;
-                byte* dst = mpOverlayBuffer + pitch * j + 2 + border;
-
-                for(ptrdiff_t i = 1; i < mOverlayWidth - 1; i++, src += 2, dst += 2)
-                {
-                    *dst = (src[-2-pitch] + (src[-pitch] << 1) + src[+2-pitch]
-                            + (src[-2] << 1) + (src[0] << 2) + (src[+2] << 1)
-                            + src[-2+pitch] + (src[+pitch] << 1) + src[+2+pitch]) >> 4;
-                }
-            }
-        }
-    }
-
+    mOffsetX = mPathOffsetX - xsub;
+    mOffsetY = mPathOffsetY - ysub;
+    mOverlayWidth = width;
+    mOverlayHeight = height;
+    mpOverlayBuffer = buffer.release();
     return true;
 }
+#pragma float_control(pop)
 
 ///////////////////////////////////////////////////////////////////////////
 

@@ -164,7 +164,7 @@ public:
     bool	fItalic;
     bool	fUnderline;
     bool	fStrikeOut;
-    int		fBlur;
+    double	fBlur;
     double	fGaussianBlur;
     double	fontAngleZ, fontAngleX, fontAngleY;
     double	fontShiftX, fontShiftY;

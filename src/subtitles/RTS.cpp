@@ -141,7 +141,8 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
     if(!shadow)
         relative.Offset(-(int)(m_style.shadowDepthX + 0.5), -(int)(m_style.shadowDepthY + 0.5));
 
-    if(!m_fDrawn || relative != m_relativeOrigin)
+    const bool rebuild = !m_fDrawn || relative != m_relativeOrigin;
+    if(rebuild)
     {
         m_fDrawn = false;
         if(!CreatePath()) return;
@@ -158,15 +159,15 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
         {
             if(!CreateOpaqueBox()) return;
         }
-
-        if(!Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur)) return;
-        m_relativeOrigin = relative;
-        m_fDrawn = true;
     }
-    else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
+    if(rebuild || (m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
         m_fDrawn = Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur);
-        if (!m_fDrawn) return;
+        // Retry without padding or blur scratch space, keeping the same path.
+        if(!m_fDrawn && (m_style.fBlur > 0 || m_style.fGaussianBlur > 0))
+            m_fDrawn = Rasterize(p.x & 7, p.y & 7, 0, 0);
+        if(!m_fDrawn) return;
+        m_relativeOrigin = relative;
     }
 
     m_p = p;
@@ -1948,7 +1949,6 @@ COLORREF CRenderedTextSubtitle::AnimateColor(COLORREF dst, COLORREF src, bool an
 #ifdef _VSMOD
 void CRenderedTextSubtitle::ModOverrides::Reset(const STSStyle& style)
 {
-    blur = style.fBlur;
     fontOrientation = style.mod_fontOrient / 10.0;
     for (int i = 0; i < 4; ++i) {
         imageX[i] = style.mod_grad.b_images[i].xoffset;
@@ -2266,14 +2266,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"be")
         {
-#ifdef _VSMOD
-            m_modOverrides.blur = p.IsEmpty() ? org.fBlur : CalcAnimation(ParseTagNumber(p), m_modOverrides.blur, fAnimate);
-#else
-            int n = (int)(CalcAnimation(wcstol(p, NULL, 10), style.fBlur, fAnimate) + 0.5);
-            style.fBlur = !p.IsEmpty()
-                          ? n
-                          : org.fBlur;
-#endif
+            style.fBlur = p.IsEmpty() ? org.fBlur : CalcAnimation(ParseTagNumber(p), style.fBlur, fAnimate);
         }
         else if(cmd == L"b")
         {
@@ -3099,8 +3092,6 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
         tmp = stss;
 #ifdef _VSMOD
-        const double blur = m_modOverrides.blur;
-        tmp.fBlur = blur > 0 && blur < INT_MAX ? static_cast<int>(round(blur)) : 0;
         tmp.mod_fontOrient = GdiOrientation(m_modOverrides.fontOrientation);
         tmp.mod_verticalSpace = trunc(tmp.mod_verticalSpace);
         // Keep the continuous values for subsequent overrides. Only the word
