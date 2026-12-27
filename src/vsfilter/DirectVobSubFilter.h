@@ -147,7 +147,7 @@ protected:
     // don't set the "hide subtitles" stream until we are finished with loading
     bool m_fLoading;
 
-    bool Open();
+    bool Open(bool reload = false);
 
     int FindPreferedLanguage(bool fHideToo = true);
     void UpdatePreferedLanguages(CString lang);

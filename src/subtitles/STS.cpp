@@ -2876,8 +2876,9 @@ void CSimpleTextSubtitle::CreateSegments()
     */
 }
 
-bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
+bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name, CString* error)
 {
+    if (error) error->Empty();
     Empty();
 
     CWebTextFile f;
@@ -2894,7 +2895,7 @@ bool CSimpleTextSubtitle::Open(CString fn, int CharSet, CString name)
             name = name.Mid(pos);
     }
 
-    return(Open(&f, CharSet, name));
+    return(Open(&f, CharSet, name, error));
 }
 
 static int CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to)
@@ -2906,8 +2907,9 @@ static int CountLines(CTextFile* f, ULONGLONG from, ULONGLONG to)
     return(n);
 }
 
-bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
+bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name, CString* error)
 {
+    if (error) error->Empty();
     Empty();
 
     ULONGLONG pos = f->GetPosition();
@@ -2918,10 +2920,10 @@ bool CSimpleTextSubtitle::Open(CTextFile* f, int CharSet, CString name)
         {
             if(GetCount() > 0)
             {
-                int n = CountLines(f, pos, f->GetPosition());
-                CString s;
-                s.Format(_T("Syntax error at line %d!\t"), n + 1);
-                AfxMessageBox(s, MB_OK | MB_ICONERROR);
+                if (error) {
+                    const int n = CountLines(f, pos, f->GetPosition());
+                    error->Format(_T("Syntax error at line %d!"), n + 1);
+                }
                 Empty();
                 break;
             }

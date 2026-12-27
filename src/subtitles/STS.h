@@ -332,8 +332,9 @@ public:
 
     void Append(CSimpleTextSubtitle& sts, int timeoff = -1);
 
-    bool Open(CString fn, int CharSet, CString name = _T(""));
-    bool Open(CTextFile* f, int CharSet, CString name);
+    // Only interactive callers should display parse errors.
+    bool Open(CString fn, int CharSet, CString name = _T(""), CString* error = nullptr);
+    bool Open(CTextFile* f, int CharSet, CString name, CString* error = nullptr);
     bool Open(BYTE* data, int len, int CharSet, CString name);
     bool SaveAs(CString fn, exttype et, double fps = -1, CTextFile::enc = CTextFile::ASCII);
 

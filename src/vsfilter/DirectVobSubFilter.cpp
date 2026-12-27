@@ -1396,16 +1396,16 @@ void CDirectVobSubFilter2::GetRidOfInternalScriptRenderer()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool CDirectVobSubFilter::Open()
+bool CDirectVobSubFilter::Open(bool reload)
 {
     AFX_MANAGE_STATE(AfxGetStaticModuleState());
 
     CAutoLock cAutolock(&m_csQueueLock);
 
-    m_pSubStreams.RemoveAll();
-
-    m_frd.files.RemoveAll();
-
+    // An editor may have written only part of a watched file. Keep the
+    // active streams and watch list until their replacements have opened.
+    CInterfaceList<ISubStream> streams;
+    CAtlList<CString> files;
     CAtlArray<CString> paths;
 
     for(ptrdiff_t i = 0; i < 10; i++)
@@ -1421,7 +1421,7 @@ bool CDirectVobSubFilter::Open()
 
     for(ptrdiff_t i = 0; i < ret.GetCount(); i++)
     {
-        if(m_frd.files.Find(ret[i].fn))
+        if(files.Find(ret[i].fn))
             continue;
 
         CComPtr<ISubStream> pSubStream;
@@ -1432,7 +1432,7 @@ bool CDirectVobSubFilter::Open()
             if(pVSF && pVSF->Open(ret[i].fn) && pVSF->GetStreamCount() > 0)
             {
                 pSubStream = pVSF.Detach();
-                m_frd.files.AddTail(ret[i].fn.Left(ret[i].fn.GetLength() - 4) + _T(".sub"));
+                files.AddTail(ret[i].fn.Left(ret[i].fn.GetLength() - 4) + _T(".sub"));
             }
         }
 
@@ -1454,19 +1454,29 @@ bool CDirectVobSubFilter::Open()
                     ShowSystrayNotification(&m_tbid, _T("Subtitle warning"), message);
                 };
             }
-            if(pRTS && pRTS->Open(ret[i].fn, DEFAULT_CHARSET) && pRTS->GetStreamCount() > 0)
+            CString error;
+            if(pRTS && pRTS->Open(ret[i].fn, DEFAULT_CHARSET, CString(), reload ? nullptr : &error) && pRTS->GetStreamCount() > 0)
             {
                 pSubStream = pRTS.Detach();
-                m_frd.files.AddTail(ret[i].fn + _T(".style"));
+                files.AddTail(ret[i].fn + _T(".style"));
             }
+            else if(reload && m_frd.files.Find(ret[i].fn))
+                return false;
+            else if(!error.IsEmpty())
+                AfxMessageBox(error, MB_OK | MB_ICONERROR);
         }
 
         if(pSubStream)
         {
-            m_pSubStreams.AddTail(pSubStream);
-            m_frd.files.AddTail(ret[i].fn);
+            streams.AddTail(pSubStream);
+            files.AddTail(ret[i].fn);
         }
     }
+
+    m_pSubStreams.RemoveAll();
+    m_pSubStreams.AddTailList(&streams);
+    m_frd.files.RemoveAll();
+    m_frd.files.AddTailList(&files);
 
     for(ptrdiff_t i = 0; i < m_pTextInput.GetCount(); i++)
     {
@@ -1867,7 +1877,7 @@ DWORD CDirectVobSubFilter::ThreadProc()
                     if(CFileGetStatus(m_frd.files.GetNext(pos), status)
                        && m_frd.mtime[i] != status.m_mtime)
                     {
-                        Open();
+                        Open(true);
                         SetupFRD(paths, handles);
                         break;
                     }
