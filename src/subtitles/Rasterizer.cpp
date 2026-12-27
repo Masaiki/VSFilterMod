@@ -79,6 +79,10 @@ void Rasterizer::_ReallocEdgeBuffer(int edges)
     mpEdgeBuffer = (Edge*)realloc(mpEdgeBuffer, sizeof(Edge) * edges);
 }
 
+#ifdef _VSMOD
+// Keep the shared spline endpoints identical under the Release /fp:fast build.
+#pragma float_control(precise, on, push)
+#endif
 void Rasterizer::_EvaluateBezier(int ptbase, bool fBSpline)
 {
     const POINT* pt0 = mpPathPoints + ptbase;
@@ -173,10 +177,18 @@ void Rasterizer::_EvaluateBezier(int ptbase, bool fBSpline)
         _EvaluateLine(lastp.x, lastp.y, (int)x, (int)y);
     }
 
+#ifdef _VSMOD
+    double x = fBSpline ? (x1 + 4*x2 + x3) / 6.0 : cx0 + cx1 + cx2 + cx3;
+    double y = fBSpline ? (y1 + 4*y2 + y3) / 6.0 : cy0 + cy1 + cy2 + cy3;
+#else
     double x = cx0 + cx1 + cx2 + cx3;
     double y = cy0 + cy1 + cy2 + cy3;
+#endif
     _EvaluateLine(lastp.x, lastp.y, (int)x, (int)y);
 }
+#ifdef _VSMOD
+#pragma float_control(pop)
+#endif
 
 void Rasterizer::_EvaluateLine(int pt1idx, int pt2idx)
 {

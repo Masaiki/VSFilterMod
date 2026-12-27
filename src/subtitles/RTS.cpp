@@ -209,6 +209,7 @@ void CWord::Transform(CPoint org)
     const double xzoomf = m_scalex * 20000.0;
     const double yzoomf = m_scaley * 20000.0;
 
+#ifndef _VSMOD
     double caz = cos((3.1415 / 180) * m_style.fontAngleZ);
     double saz = sin((3.1415 / 180) * m_style.fontAngleZ);
     double cax = cos((3.1415 / 180) * m_style.fontAngleX);
@@ -216,7 +217,17 @@ void CWord::Transform(CPoint org)
     double cay = cos((3.1415 / 180) * m_style.fontAngleY);
     double say = sin((3.1415 / 180) * m_style.fontAngleY);
 
-#ifdef _VSMOD
+#else
+    const auto rotation_z = ModRotationAt(m_style.fontAngleZ);
+    const double caz = rotation_z.cosine;
+    const double saz = rotation_z.sine;
+    const auto rotation_x = ModRotationAt(m_style.fontAngleX);
+    const double cax = rotation_x.cosine;
+    const double sax = rotation_x.sine;
+    const auto rotation_y = ModRotationAt(m_style.fontAngleY);
+    const double cay = rotation_y.cosine;
+    const double say = rotation_y.sine;
+
     double xrnd = m_style.mod_rand.X * 100;
     double yrnd = m_style.mod_rand.Y * 100;
     double zrnd = m_style.mod_rand.Z * 100;
@@ -280,7 +291,13 @@ void CWord::Transform(CPoint org)
 
             __dst213y = _mm_set_ps1(m_style.mod_distort.pointsy[1]);
             __dst213y = _mm_sub_ps(__dst213y, __dst1y);
-            __dst213y = _mm_sub_ps(__dst213y, __dst3y); 
+            __dst213y = _mm_sub_ps(__dst213y, __dst3y);
+
+            // Interpolate displacements from the unit square so an unchanged
+            // axis never makes a lossy trip through normalized coordinates.
+            __dst1x = _mm_sub_ps(__dst1x, _mm_set1_ps(1.0f));
+            __dst3y = _mm_sub_ps(__dst3y, _mm_set1_ps(1.0f));
+            is_dist = _mm_cvtss_f32(__xsz) > 0 && _mm_cvtss_f32(__ysz) > 0;
         }
 
         __m128 __caz = _mm_set_ps1(caz);
@@ -328,37 +345,18 @@ void CWord::Transform(CPoint org)
             // distort
             if(is_dist)
             {
-                //P = P0 + (P1 - P0)u + (P3 - P0)v + (P0 + P2 - P1 - P3)uv
-                __m128 __u = _mm_sub_ps(__pointx, __minx);
-                __m128 __v = _mm_sub_ps(__pointy, __miny);
-                __m128 __1_xsz = _mm_rcp_ps(__xsz);
-                __m128 __1_ysz = _mm_rcp_ps(__ysz);
-                __u = _mm_mul_ps(__u, __1_xsz);
-                __v = _mm_mul_ps(__v, __1_ysz);
+                const __m128 u = _mm_div_ps(_mm_sub_ps(__pointx, __minx), __xsz);
+                const __m128 v = _mm_div_ps(_mm_sub_ps(__pointy, __miny), __ysz);
 
-                // x
-                __pointx = _mm_mul_ps(__dst213x, __u);
-                __pointx = _mm_mul_ps(__pointx, __v);
+                __m128 dx = _mm_mul_ps(_mm_mul_ps(__dst213x, u), v);
+                dx = _mm_add_ps(dx, _mm_mul_ps(__dst3x, v));
+                dx = _mm_add_ps(dx, _mm_mul_ps(__dst1x, u));
+                __pointx = _mm_add_ps(__pointx, _mm_mul_ps(dx, __xsz));
 
-                __m128 __tmpx = _mm_mul_ps(__dst3x, __v);
-                __pointx = _mm_add_ps(__pointx, __tmpx);
-                __tmpx = _mm_mul_ps(__dst1x, __u);
-                __pointx = _mm_add_ps(__pointx, __tmpx);
-
-                __pointx = _mm_mul_ps(__pointx, __xsz);
-                __pointx = _mm_add_ps(__pointx, __minx);
-
-                // y
-                __pointy = _mm_mul_ps(__dst213y, __u);
-                __pointy = _mm_mul_ps(__pointy, __v);
-
-                __m128 __tmpy = _mm_mul_ps(__dst3y, __v);
-                __pointy = _mm_add_ps(__pointy, __tmpy);
-                __tmpy = _mm_mul_ps(__dst1y, __u);
-                __pointy = _mm_add_ps(__pointy, __tmpy);
-
-                __pointy = _mm_mul_ps(__pointy, __ysz);
-                __pointy = _mm_add_ps(__pointy, __miny);
+                __m128 dy = _mm_mul_ps(_mm_mul_ps(__dst213y, u), v);
+                dy = _mm_add_ps(dy, _mm_mul_ps(__dst3y, v));
+                dy = _mm_add_ps(dy, _mm_mul_ps(__dst1y, u));
+                __pointy = _mm_add_ps(__pointy, _mm_mul_ps(dy, __ysz));
             }
 
             // randomize
@@ -529,9 +527,8 @@ void CWord::Transform(CPoint org)
                 u = (x - minx) / xsz;
                 v = (y - miny) / ysz;
 
-                x = minx + (0 + (dst1x - 0) * u + (dst3x - 0) * v + (0 + dst2x - dst1x - dst3x) * u * v) * xsz;
-                y = miny + (0 + (dst1y - 0) * u + (dst3y - 0) * v + (0 + dst2y - dst1y - dst3y) * u * v) * ysz;
-                //P = P0 + (P1 - P0)u + (P3 - P0)v + (P0 + P2 - P1 - P3)uv
+                x += ((dst2x - dst1x - dst3x) * u * v + dst3x * v + (dst1x - 1) * u) * xsz;
+                y += ((dst2y - dst1y - dst3y) * u * v + (dst3y - 1) * v + dst1y * u) * ysz;
             }
 
             // patch m003. random text points
@@ -718,7 +715,7 @@ bool CText::CreatePath()
 
 // CPolygon
 
-CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline)
+CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, double baseline)
     : CWord(style, str, ktype, kstart, kend, scalex, scaley)
     , m_scalex(scalex), m_scaley(scaley), m_baseline(baseline)
 {
@@ -760,16 +757,21 @@ bool CPolygon::GetLONG(CStringW& str, LONG& ret)
     str = str.Mid(e - s);
     return(e > s);
 }
-bool CPolygon::Get6BitFixedPoint(CStringW& str, LONG& ret)
+bool CPolygon::Get6BitFixedPoint(CStringW& str, LONG& ret, double scale)
 {
     LPWSTR s = (LPWSTR)(LPCWSTR)str, e = s;
-    ret = wcstod(str, &e) * 64;
+    const double value = wcstod(str, &e) * 64;
+#ifdef _VSMOD
+    ret = _finite(value) ? static_cast<LONG>(value * scale) : 0;
+#else
+    ret = static_cast<LONG>(static_cast<LONG>(value) * scale);
+#endif
     str.Delete(0, e - s);
     return(e > s);
 }
 bool CPolygon::GetPOINT(CStringW& str, POINT& ret)
 {
-    return(Get6BitFixedPoint(str, ret.x) && Get6BitFixedPoint(str, ret.y));
+    return Get6BitFixedPoint(str, ret.x, m_scalex) && Get6BitFixedPoint(str, ret.y, m_scaley);
 }
 
 bool CPolygon::ParseStr()
@@ -890,8 +892,6 @@ bool CPolygon::ParseStr()
 
     for(i = 0; i < m_pathTypesOrg.GetCount(); i++)
     {
-        m_pathPointsOrg[i].x = (int)(m_scalex * m_pathPointsOrg[i].x);
-        m_pathPointsOrg[i].y = (int)(m_scaley * m_pathPointsOrg[i].y);
         if(minx > m_pathPointsOrg[i].x) minx = m_pathPointsOrg[i].x;
         if(miny > m_pathPointsOrg[i].y) miny = m_pathPointsOrg[i].y;
         if(maxx < m_pathPointsOrg[i].x) maxx = m_pathPointsOrg[i].x;
@@ -2386,15 +2386,7 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
             }
             else if(params.GetCount() == 4)
             {
-                CRect r;
-
                 sub->m_clipInverse = invert;
-
-                r.SetRect(
-                    wcstol(params[0], NULL, 10),
-                    wcstol(params[1], NULL, 10),
-                    wcstol(params[2], NULL, 10),
-                    wcstol(params[3], NULL, 10));
 
                 CPoint o(0, 0);
 
@@ -2404,11 +2396,26 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                     o.y = m_vidrect.top >> 3;
                 }
 
+#ifdef _VSMOD
+                auto& clip = sub->m_clip;
+                clip.left   = CalcAnimation(sub->m_scalex * ParseTagNumber(params[0]) + o.x, clip.left, fAnimate);
+                clip.top    = CalcAnimation(sub->m_scaley * ParseTagNumber(params[1]) + o.y, clip.top, fAnimate);
+                clip.right  = CalcAnimation(sub->m_scalex * ParseTagNumber(params[2]) + o.x, clip.right, fAnimate);
+                clip.bottom = CalcAnimation(sub->m_scaley * ParseTagNumber(params[3]) + o.y, clip.bottom, fAnimate);
+#else
+                CRect r;
+                r.SetRect(
+                    wcstol(params[0], NULL, 10),
+                    wcstol(params[1], NULL, 10),
+                    wcstol(params[2], NULL, 10),
+                    wcstol(params[3], NULL, 10));
+
                 sub->m_clip.SetRect(
                     (int)CalcAnimation(sub->m_scalex * r.left + o.x, sub->m_clip.left, fAnimate),
                     (int)CalcAnimation(sub->m_scaley * r.top + o.y, sub->m_clip.top, fAnimate),
                     (int)CalcAnimation(sub->m_scalex * r.right + o.x, sub->m_clip.right, fAnimate),
                     (int)CalcAnimation(sub->m_scaley * r.bottom + o.y, sub->m_clip.bottom, fAnimate));
+#endif
             }
         }
 #ifdef _VSMOD // patch m008. distort
@@ -2618,129 +2625,61 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 m_kEndTicks += p.IsEmpty() ? 10000000 : ticks;
             }
         }
-#ifdef _VSMOD // patch m005. add some move types
-        else if(cmd == L"mover") // {\mover(x1,x2,x2,y2,alp1,alp2,r1,r2,t1,t2)}
+#ifdef _VSMOD
+        else if(cmd == L"move" || cmd == L"mover" || cmd == L"moves3" || cmd == L"moves4")
         {
-            if((params.GetCount() == 8 || params.GetCount() == 10) && !sub->m_effects[EF_MOVE])
+            const size_t count = cmd == L"move" ? 4 : cmd == L"moves3" ? 6 : 8;
+            const bool timed = params.GetCount() == count + 2;
+            if((params.GetCount() == count || timed) && !sub->m_effects[EF_MOVE])
             {
-                if(Effect* e = new Effect)
+                Effect* e = DNew Effect;
+                e->motion.type = cmd == L"mover" ? ModMotion::Radial
+                    : cmd == L"moves3" ? ModMotion::Quadratic
+                    : cmd == L"moves4" ? ModMotion::Cubic : ModMotion::Linear;
+                auto& move = e->motion;
+                const size_t points = move.type == ModMotion::Radial ? 2 : count / 2;
+                for(size_t i = 0; i < points; ++i)
+                    move.points[i] = {ParseTagNumber(params[2*i]), ParseTagNumber(params[2*i+1])};
+                if(move.type == ModMotion::Radial)
                 {
-                    e->param[0] = 1; // Radial move
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8); // x1
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8); // y1
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8); // x2
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8); // y2
-                    e->param[5] = (int)(wcstod(params[4], NULL) * 10000); // alp1
-                    e->param[6] = (int)(wcstod(params[5], NULL) * 10000); // alp2
-                    e->param[7] = (int)(sub->m_scalex * wcstod(params[6], NULL) * 8); // r1
-                    e->param[8] = (int)(sub->m_scaley * wcstod(params[7], NULL) * 8); // r2
-
-                    e->t[0] = e->t[1] = -1;
-
-                    if(params.GetCount() == 10)
-                    {
-                        for(int i = 0; i < 2; i++)
-                            e->t[i] = wcstol(params[8+i], NULL, 10);
-                    }
-                    sub->m_effects[EF_MOVE] = e;
+                    move.angle[0] = ParseTagNumber(params[4]);
+                    move.angle[1] = ParseTagNumber(params[5]);
+                    move.radius[0] = ParseTagNumber(params[6]);
+                    move.radius[1] = ParseTagNumber(params[7]);
                 }
+                e->t[0] = timed ? wcstol(params[count], NULL, 10) : -1;
+                e->t[1] = timed ? wcstol(params[count+1], NULL, 10) : -1;
+                sub->m_effects[EF_MOVE] = e;
             }
         }
-        else if(cmd == L"moves3") // {\moves3(x1,x2,x2,y2,x3,y3[,t1,t2])}
+        else if(cmd == L"org" || cmd == L"movevc")
         {
-            if((params.GetCount() == 6 || params.GetCount() == 8) && !sub->m_effects[EF_MOVE])
+            const eftype kind = cmd == L"org" ? EF_ORG : EF_VECTCLP;
+            if((params.GetCount() == 2 || params.GetCount() == 4 || params.GetCount() == 6)
+                    && !sub->m_effects[kind])
             {
-                if(Effect* e = new Effect)
-                {
-                    e->param[0] = 2; // square spline
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8); // x1
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8); // y1
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8); // x2
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8); // y2
-                    e->param[5] = (int)(sub->m_scalex * wcstod(params[4], NULL) * 8); // x3
-                    e->param[6] = (int)(sub->m_scaley * wcstod(params[5], NULL) * 8); // y3
-                    e->t[0] = e->t[1] = -1;
-
-                    if(params.GetCount() == 8)
-                    {
-                        for(int i = 0; i < 2; i++)
-                            e->t[i] = wcstol(params[6+i], NULL, 10);
-                    }
-                    sub->m_effects[EF_MOVE] = e;
-                }
+                Effect* e = DNew Effect;
+                e->motion.type = ModMotion::Linear;
+                auto* points = e->motion.points;
+                points[0] = {ParseTagNumber(params[0]), ParseTagNumber(params[1])};
+                points[1] = params.GetCount() == 2 ? points[0]
+                    : ModPoint{ParseTagNumber(params[2]), ParseTagNumber(params[3])};
+                e->t[0] = params.GetCount() == 6 ? (int)ParseTagNumber(params[4]) : -1;
+                e->t[1] = params.GetCount() == 6 ? (int)ParseTagNumber(params[5]) : -1;
+                sub->m_effects[kind] = e;
             }
         }
-        else if(cmd == L"moves4") // {\moves4(x1,x2,x2,y2,x3,y3,x4,y4[,t1,t2])}
-        {
-            if((params.GetCount() == 8 || params.GetCount() == 10) && !sub->m_effects[EF_MOVE])
-            {
-                if(Effect* e = new Effect)
-                {
-                    e->param[0] = 3; // cubic spline
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8); // x1
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8); // y1
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8); // x2
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8); // y2
-                    e->param[5] = (int)(sub->m_scalex * wcstod(params[4], NULL) * 8); // x3
-                    e->param[6] = (int)(sub->m_scaley * wcstod(params[5], NULL) * 8); // y3
-                    e->param[7] = (int)(sub->m_scalex * wcstod(params[6], NULL) * 8); // x4
-                    e->param[8] = (int)(sub->m_scaley * wcstod(params[7], NULL) * 8); // y4
-                    e->t[0] = e->t[1] = -1;
-
-                    if(params.GetCount() == 10)
-                    {
-                        for(int i = 0; i < 2; i++)
-                            e->t[i] = wcstol(params[8+i], NULL, 10);
-                    }
-                    sub->m_effects[EF_MOVE] = e;
-                }
-            }
-        }
-#endif
-#ifdef _VSMOD // patch m006. moveable vector clip
-        else if(cmd == L"movevc")
-        {
-            if((params.GetCount() == 2 || params.GetCount() == 4 || params.GetCount() == 6) && !sub->m_effects[EF_VECTCLP])
-            {
-                if(Effect* e = new Effect)
-                {
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL));
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL));
-                    e->t[0] = e->t[1] = -1;
-
-                    if(params.GetCount() >= 4)
-                    {
-                        e->param[2] = (int)(sub->m_scalex * wcstod(params[2], NULL));
-                        e->param[3] = (int)(sub->m_scaley * wcstod(params[3], NULL));
-                    }
-                    if(params.GetCount() == 6)
-                    {
-                        e->t[0] = (int)wcstod(params[4], NULL);
-                        e->t[1] = (int)wcstod(params[5], NULL);
-                    }
-                    sub->m_effects[EF_VECTCLP] = e;
-                }
-            }
-        }
-#endif
+#else
         else if(cmd == L"move") // {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3][, t1=t[0], t2=t[1]])}
         {
             if((params.GetCount() == 4 || params.GetCount() == 6) && !sub->m_effects[EF_MOVE])
             {
                 if(Effect* e = DNew Effect)
                 {
-#ifdef _VSMOD // patch m005. add some move types
-                    e->param[0] = 0; // обычный мов
-                    e->param[1] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[2] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
-                    e->param[3] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8);
-                    e->param[4] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8);
-#else
-                    e->param[0] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
-                    e->param[2] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8);
-                    e->param[3] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8);
-#endif
+                    e->param[0] = (int)(sub->m_scalex * ParseTagNumber(params[0]) * 8);
+                    e->param[1] = (int)(sub->m_scaley * ParseTagNumber(params[1]) * 8);
+                    e->param[2] = (int)(sub->m_scalex * ParseTagNumber(params[2]) * 8);
+                    e->param[3] = (int)(sub->m_scaley * ParseTagNumber(params[3]) * 8);
                     e->t[0] = e->t[1] = -1;
 
                     if(params.GetCount() == 6)
@@ -2755,44 +2694,25 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
         }
         else if(cmd == L"org") // {\org(x=param[0], y=param[1])}
         {
-#ifdef _VSMOD // patch f003. moving \org for some karaoke effects. part 1
-            if((params.GetCount() == 2 || params.GetCount() == 4 || params.GetCount() == 6) && !sub->m_effects[EF_ORG])
-            {
-                if(Effect* e = new Effect)
-                {
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
-                    e->t[0] = e->t[1] = -1;
-
-                    if(params.GetCount() >= 4)
-                    {
-                        e->param[2] = (int)(sub->m_scalex * wcstod(params[2], NULL) * 8);
-                        e->param[3] = (int)(sub->m_scaley * wcstod(params[3], NULL) * 8);
-                    }
-                    if(params.GetCount() == 6)
-                    {
-                        e->t[0] = (int)wcstod(params[4], NULL);
-                        e->t[1] = (int)wcstod(params[5], NULL);
-                    }
-                    sub->m_effects[EF_ORG] = e;
-                }
-            }
-#else
             if(params.GetCount() == 2 && !sub->m_effects[EF_ORG])
             {
                 if(Effect* e = DNew Effect)
                 {
-                    e->param[0] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[0] = (int)(sub->m_scalex * ParseTagNumber(params[0]) * 8);
+                    e->param[1] = (int)(sub->m_scaley * ParseTagNumber(params[1]) * 8);
 
                     sub->m_effects[EF_ORG] = e;
                 }
             }
-#endif
         }
+#endif
         else if(cmd == L"pbo")
         {
+#ifdef _VSMOD
+            m_polygonBaselineOffset = ParseTagNumber(p);
+#else
             m_polygonBaselineOffset = wcstol(p, NULL, 10);
+#endif
         }
         else if(cmd == L"pos")
         {
@@ -2806,13 +2726,13 @@ bool CRenderedTextSubtitle::ParseSSATag(CSubtitle* sub, CStringW str, STSStyle& 
                 if(Effect* e = DNew Effect)
                 {
 #ifdef _VSMOD // patch m005. add some move types
-                    if(hasDepth) style.mod_z = wcstod(params[2], NULL) * 80;
-                    e->param[0] = 0; // usual move
-                    e->param[1] = e->param[3] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[2] = e->param[4] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    if(hasDepth) style.mod_z = ParseTagNumber(params[2]) * 80;
+                    e->motion.type = ModMotion::Linear;
+                    e->motion.points[0] = {ParseTagNumber(params[0]), ParseTagNumber(params[1])};
+                    e->motion.points[1] = e->motion.points[0];
 #else
-                    e->param[0] = e->param[2] = (int)(sub->m_scalex * wcstod(params[0], NULL) * 8);
-                    e->param[1] = e->param[3] = (int)(sub->m_scaley * wcstod(params[1], NULL) * 8);
+                    e->param[0] = e->param[2] = (int)(sub->m_scalex * ParseTagNumber(params[0]) * 8);
+                    e->param[1] = e->param[3] = (int)(sub->m_scaley * ParseTagNumber(params[1]) * 8);
 #endif
                     e->t[0] = e->t[1] = 0;
 
@@ -3177,7 +3097,11 @@ CSubtitle* CRenderedTextSubtitle::GetSubtitle(int entry)
 
     orgstss = stss;
 
+#ifdef _VSMOD
+    sub->m_clip = {0, 0, double(m_size.cx >> 3), double(m_size.cy >> 3)};
+#else
     sub->m_clip.SetRect(0, 0, m_size.cx >> 3, m_size.cy >> 3);
+#endif
     sub->m_scrAlignment = -stss.scrAlignment;
     sub->m_wrapStyle = m_defaultWrapStyle;
     sub->m_fAnimated = false;
@@ -3391,29 +3315,61 @@ static int lscomp(const void* ls1, const void* ls2)
 }
 
 #ifdef _VSMOD
-// Moving origins and vector clips use different coordinate units but share
-// the same event-relative millisecond timeline.
-static CPoint InterpolatePosition(const Effect& effect, int time, int duration)
+// Keep the order of the multiply and divide even in /fp:fast builds.
+#pragma float_control(precise, on, push)
+// All positions are sampled in script space, including the center and
+// radius of a radial move. Scale only the resulting point on each axis.
+struct ModMotionSample
 {
-    const CPoint start(effect.param[0], effect.param[1]);
-    const CPoint end(effect.param[2], effect.param[3]);
-    int t1 = effect.t[0], t2 = effect.t[1];
-    if(t2 < t1) std::swap(t1, t2);
-    if(t2 <= 0)
-    {
-        t1 = 0;
-        t2 = duration;
-    }
-    if(time <= t1 || t1 == t2) return start;
-    if(time >= t2) return end;
+    int time, start, end;
 
-    const double t = (double(time) - t1) / (double(t2) - t1);
-    // Interpolating identical coordinates can truncate a stationary axis one unit low.
-    auto interpolate = [t](int a, int b) {
-        return a == b ? a : int((1.0 - t) * a + t * b);
-    };
-    return CPoint(interpolate(start.x, end.x), interpolate(start.y, end.y));
+    double Interpolate(double from, double to) const
+    {
+        if (time <= start) return from;
+        if (time >= end) return to;
+        // Multiply by the elapsed milliseconds before dividing. Equal
+        // coordinates stay exact and integer steps don't lose a fraction.
+        return from + (to - from) * (double(time) - start) / (double(end) - start);
+    }
+
+    ModPoint Interpolate(ModPoint a, ModPoint b) const
+    {
+        return {Interpolate(a.x, b.x), Interpolate(a.y, b.y)};
+    }
+
+    ModPoint Position(const ModMotion& move) const
+    {
+        const auto* p = move.points;
+        const ModPoint a = Interpolate(p[0], p[1]);
+        if (move.type == ModMotion::Linear) return a;
+        if (move.type == ModMotion::Radial) {
+            const auto angle = ModRotationAt(Interpolate(move.angle[0], move.angle[1]));
+            const double radius = Interpolate(move.radius[0], move.radius[1]);
+            return {a.x + angle.cosine * radius, a.y - angle.sine * radius};
+        }
+
+        // De Casteljau interpolation for quadratic and cubic Bezier curves.
+        const ModPoint b = Interpolate(p[1], p[2]);
+        const ModPoint ab = Interpolate(a, b);
+        if (move.type == ModMotion::Quadratic) return ab;
+        const ModPoint c = Interpolate(p[2], p[3]);
+        return Interpolate(ab, Interpolate(b, c));
+    }
+};
+
+static CPoint InterpolatePosition(const Effect& effect, int time, int duration, double scaleX, double scaleY)
+{
+    int start = effect.t[0], end = effect.t[1];
+    if(end < start) std::swap(start, end);
+    if(end <= 0)
+    {
+        start = 0;
+        end = duration;
+    }
+    const ModPoint point = ModMotionSample{time, start, end}.Position(effect.motion);
+    return CPoint(int(point.x * scaleX), int(point.y * scaleY));
 }
+#pragma float_control(pop)
 #endif
 
 STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, double fps, RECT& bbox)
@@ -3480,7 +3436,14 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
         CSubtitle* s = GetSubtitle(entry);
         if(!s) continue;
 
+#ifdef _VSMOD
+        const auto& clip = s->m_clip;
+        CRect clipRect(int(floor(clip.left)), int(floor(clip.top)),
+                       int(floor(clip.right)), int(floor(clip.bottom)));
+        clipRect &= CRect(0, 0, spd.w, spd.h);
+#else
         CRect clipRect = s->m_clip;
+#endif
         CRect r = s->m_rect;
         CSize spaceNeeded = r.Size();
 
@@ -3507,147 +3470,37 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             {
             case EF_MOVE: // {\move(x1=param[0], y1=param[1], x2=param[2], y2=param[3], t1=t[0], t2=t[1])}
             {
-                CPoint p;
-#ifdef _VSMOD // patch m005. add some move types
-                if(s->m_effects[k]->param[0] == 0)
-                {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]);
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]);
+#ifdef _VSMOD
+                CPoint p = InterpolatePosition(*s->m_effects[k], m_time, m_delay, s->m_scalex * 8, s->m_scaley * 8);
 #else
+                CPoint p;
                 CPoint p1(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
                 CPoint p2(s->m_effects[k]->param[2], s->m_effects[k]->param[3]);
-#endif
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
+                int t1 = s->m_effects[k]->t[0];
+                int t2 = s->m_effects[k]->t[1];
 
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = p1;
-                    else if(p1 == p2) p = p1;
-                    else if(t1 < m_time && m_time < t2)
-                    {
-                        double t = 1.0 * (m_time - t1) / (t2 - t1);
-                        p.x = (int)((1 - t) * p1.x + t * p2.x);
-                        p.y = (int)((1 - t) * p1.y + t * p2.y);
-                    }
-                    else p = p2;
-#ifdef _VSMOD // patch m005. add some move types
-                }
-                else if(s->m_effects[k]->param[0] == 1) // radial move
+                if(t2 < t1)
                 {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]); // p0
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]); // p1
-                    CPoint r0(s->m_effects[k]->param[7], s->m_effects[k]->param[8]);
-                    double alp1 = s->m_effects[k]->param[5] * PI / 1800000; // alp1
-                    double alp2 = s->m_effects[k]->param[6] * PI / 1800000; // alp2
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
-
-                    CPoint pr1(p1.x + cos(alp1) * r0.x, p1.y - sin(alp1) * r0.x);
-                    CPoint pr2(p2.x + cos(alp2) * r0.y, p2.y - sin(alp2) * r0.y);
-
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = pr1;
-                    //else if (p1 == p2) p = pr1; // jfs: avoid rounding error problems sometimes causing subtitles with \pos to jump around a bit
-                    else if((t1 < m_time) && (m_time < t2))
-                    {
-                        double t = (double)(m_time - t1) / (t2 - t1);
-                        double alp = ((1 - t) * alp1 + t * alp2);
-                        double rt = ((1 - t) * r0.x + t * r0.y);
-
-                        p.x = (int)((1 - t) * p1.x + t * p2.x); // origin point
-                        p.y = (int)((1 - t) * p1.y + t * p2.y);
-                        p.x += (int)(cos(alp) * rt);
-                        p.y -= (int)(sin(alp) * rt);
-                    }
-                    else p = pr2;
+                    int t = t1;
+                    t1 = t2;
+                    t2 = t;
                 }
-                else if(s->m_effects[k]->param[0] == 2) // square spline
+
+                if(t1 <= 0 && t2 <= 0)
                 {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]);
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]);
-                    CPoint p3(s->m_effects[k]->param[5], s->m_effects[k]->param[6]);
-
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
-
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = p1;
-                    else if(t1 < m_time && m_time < t2)
-                    {
-                        double t = (double)(m_time - t1) / (t2 - t1);
-                        p.x = (int)((1 - t) * (1 - t) * p1.x + 2 * t * (1 - t) * p2.x + t * t * p3.x);
-                        p.y = (int)((1 - t) * (1 - t) * p1.y + 2 * t * (1 - t) * p2.y + t * t * p3.y);
-                    }
-                    else p = p3;
+                    t1 = 0;
+                    t2 = m_delay;
                 }
-                else if(s->m_effects[k]->param[0] == 3) // cubic spline
+
+                if(m_time <= t1) p = p1;
+                else if(p1 == p2) p = p1;
+                else if(t1 < m_time && m_time < t2)
                 {
-                    CPoint p1(s->m_effects[k]->param[1], s->m_effects[k]->param[2]);
-                    CPoint p2(s->m_effects[k]->param[3], s->m_effects[k]->param[4]);
-                    CPoint p3(s->m_effects[k]->param[5], s->m_effects[k]->param[6]);
-                    CPoint p4(s->m_effects[k]->param[7], s->m_effects[k]->param[8]);
-
-                    int t1 = s->m_effects[k]->t[0];
-                    int t2 = s->m_effects[k]->t[1];
-
-                    if(t2 < t1)
-                    {
-                        int t = t1;
-                        t1 = t2;
-                        t2 = t;
-                    }
-
-                    if(t1 <= 0 && t2 <= 0)
-                    {
-                        t1 = 0;
-                        t2 = m_delay;
-                    }
-
-                    if(m_time <= t1) p = p1;
-                    else if(t1 < m_time && m_time < t2)
-                    {
-                        double t = (double)(m_time - t1) / (t2 - t1);
-                        p.x = (int)((1 - t) * (1 - t) * (1 - t) * p1.x + 3 * t * (1 - t) * (1 - t) * p2.x + 3 * t * t * (1 - t) * p3.x + t * t * t * p4.x);
-                        p.y = (int)((1 - t) * (1 - t) * (1 - t) * p1.y + 3 * t * (1 - t) * (1 - t) * p2.y + 3 * t * t * (1 - t) * p3.y + t * t * t * p4.y);
-                    }
-                    else p = p4;
+                    double t = 1.0 * (m_time - t1) / (t2 - t1);
+                    p.x = (int)((1 - t) * p1.x + t * p2.x);
+                    p.y = (int)((1 - t) * p1.y + t * p2.y);
                 }
+                else p = p2;
 #endif
                 r = CRect(
                         CPoint((s->m_scrAlignment % 3) == 1 ? p.x : (s->m_scrAlignment % 3) == 0 ? p.x - spaceNeeded.cx : p.x - (spaceNeeded.cx + 1) / 2,
@@ -3662,7 +3515,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             case EF_ORG: // {\org(x=param[0], y=param[1])}
             {
 #ifdef _VSMOD // patch f003. moving \org for some karaoke effects
-                org2 = InterpolatePosition(*s->m_effects[k], m_time, m_delay);
+                org2 = InterpolatePosition(*s->m_effects[k], m_time, m_delay, s->m_scalex * 8, s->m_scaley * 8);
 #else
                 org2 = CPoint(s->m_effects[k]->param[0], s->m_effects[k]->param[1]);
 #endif
@@ -3737,7 +3590,7 @@ STDMETHODIMP CRenderedTextSubtitle::Render(SubPicDesc& spd, REFERENCE_TIME rt, d
             break;
 #ifdef _VSMOD
             case EF_VECTCLP:
-                mod_vc.pos = InterpolatePosition(*s->m_effects[k], m_time, m_delay);
+                mod_vc.pos = InterpolatePosition(*s->m_effects[k], m_time, m_delay, s->m_scalex, s->m_scaley);
                 mod_vc.isInverse = s->m_pClipper && s->m_pClipper->m_inverse;
                 break;
 #endif

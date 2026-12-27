@@ -91,14 +91,14 @@ public:
 
 class CPolygon : public CWord
 {
-    bool Get6BitFixedPoint(CStringW& str, LONG& ret);
+    bool Get6BitFixedPoint(CStringW& str, LONG& ret, double scale);
     bool GetLONG(CStringW& str, LONG& ret);
     bool GetPOINT(CStringW& str, POINT& ret);
     bool ParseStr();
 
 protected:
     double m_scalex, m_scaley;
-    int m_baseline;
+    double m_baseline;
 
     CAtlArray<BYTE> m_pathTypesOrg;
     CAtlArray<CPoint> m_pathPointsOrg;
@@ -106,7 +106,7 @@ protected:
     virtual bool CreatePath();
 
 public:
-    CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, int baseline);
+    CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, double baseline);
     virtual ~CPolygon();
 
     virtual CWord* Copy();
@@ -166,11 +166,33 @@ enum eftype
 #define EF_NUMBEROFEFFECTS 5
 #endif
 
+#ifdef _VSMOD
+// Keep coordinates and radii in script units until the final sample.
+struct ModPoint
+{
+    double x, y;
+};
+
+struct ModMotion
+{
+    enum Type { Linear, Quadratic, Cubic, Radial } type;
+    ModPoint points[4];
+    double angle[2], radius[2];
+};
+#endif
+
 class Effect
 {
 public:
     enum eftype type;
+#ifdef _VSMOD
+    union {
+        int param[9];
+        ModMotion motion; // EF_MOVE, EF_ORG and EF_VECTCLP
+    };
+#else
     int param[9];
+#endif
     int t[4];
 };
 
@@ -193,7 +215,12 @@ public:
 
     CClipper* m_pClipper;
 
-    CRect m_rect, m_clip;
+    CRect m_rect;
+#ifdef _VSMOD
+    struct { double left, top, right, bottom; } m_clip;
+#else
+    CRect m_clip;
+#endif
     int m_topborder, m_bottomborder;
     bool m_clipInverse;
 
@@ -253,7 +280,7 @@ class CRenderedTextSubtitle : public CSimpleTextSubtitle, public ISubPicProvider
     } m_modOverrides;
 #endif
     int m_nPolygon;
-    int m_polygonBaselineOffset;
+    double m_polygonBaselineOffset;
     STSStyle *m_pStyleOverride; // the app can decide to use this style instead of a built-in one
     bool m_doOverrideStyle;
 
