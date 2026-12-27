@@ -130,6 +130,19 @@ bool CWord::Append(CWord* w)
     return(true);
 }
 
+CSize CWord::OutlineRadius() const
+{
+    return CSize(int(m_style.outlineWidthX * m_target.x + 0.5),
+                 int(m_style.outlineWidthY * m_target.y + 0.5));
+}
+
+bool CWord::DrawsOutlineAt(int time) const
+{
+    // An outline rounded to zero has no mask. Its shadow uses the body.
+    const CSize radius = OutlineRadius();
+    return (radius.cx > 0 || radius.cy > 0) && !(m_ktype == 2 && time < m_kstart);
+}
+
 CPoint CWord::ShadowOffset() const
 {
     return CPoint(int(m_style.shadowDepthX * m_target.x + 0.5),
@@ -179,9 +192,10 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
 
         if(!ScanConvert()) return;
 
-        if(m_style.borderStyle == 0 && (m_style.outlineWidthX + m_style.outlineWidthY > 0))
+        if(m_style.borderStyle == 0)
         {
-            if(!CreateWidenedRegion(int(m_style.outlineWidthX * m_target.x + 0.5), int(m_style.outlineWidthY * m_target.y + 0.5))) return;
+            const CSize radius = OutlineRadius();
+            if(!CreateWidenedRegion(radius.cx, radius.cy)) return;
         }
         else if(m_style.borderStyle == 1)
         {
@@ -1154,11 +1168,11 @@ CRect CLine::PaintShadow(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CPo
 #ifdef _VSMOD // patch m004. gradient colors
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw,
                                 w->m_ktype > 0 || !w->m_style.mod_grad.HasUniformAlpha(0, w->m_style.alpha[0], 0xff),
-                                (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart), 3, w->m_style.mod_grad, mod_vc);
+                                w->DrawsOutlineAt(time), 3, w->m_style.mod_grad, mod_vc);
 #else
                 bbox |= w->Draw(spd, clipRect, pAlphaMask, posOut.x, posOut.y, sw,
                                 w->m_ktype > 0 || w->m_style.alpha[0] < 0xff,
-                                (w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0) && !(w->m_ktype == 2 && time < w->m_kstart));
+                                w->DrawsOutlineAt(time));
 #endif
             }
             else if(w->m_style.borderStyle == 1 && w->m_pOpaqueBox)
@@ -1195,7 +1209,7 @@ CRect CLine::PaintOutline(SubPicDesc& spd, CRect& clipRect, BYTE* pAlphaMask, CP
 
         if(w->m_fLineBreak) return(bbox); // should not happen since this class is just a line of text without any breaks
 
-        if(w->m_style.outlineWidthX + w->m_style.outlineWidthY > 0 && !(w->m_ktype == 2 && time < w->m_kstart))
+        if(w->DrawsOutlineAt(time))
         {
             const CPoint posOut = w->PaintPosition(p, m_ascent, alpha, rt);
             DWORD aoutline = w->m_style.alpha[2];

@@ -50,6 +50,7 @@ class CWord : public Rasterizer
 
     void Transform(CPoint org);
     CPoint ShadowOffset() const;
+    CSize OutlineRadius() const;
 
     bool CreateOpaqueBox();
 
@@ -64,6 +65,7 @@ public:
 
     STSStyle m_style;
     OutputScale m_target;
+    bool DrawsOutlineAt(int time) const;
     CPoint PaintPosition(CPoint p, int ascent, int alpha, REFERENCE_TIME rt, bool shadow = false);
 #ifdef _VSMOD
     // A word can outlive the parser. Keep 64-bit ticks outside the public STSStyle ABI.

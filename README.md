@@ -48,6 +48,9 @@ Scripts that worked around earlier rounding may need adjustments.
   `PlayResX` and `PlayResY` still define the script coordinates. Projection,
   blur and unscaled borders and shadows use layout pixels. Scaling to
   the output can differ on the two axes.
+  A full-canvas clip includes the last row and column even at fractional
+  output scales. If both outline radii round to zero, the shadow follows
+  the glyph or drawing, as it does with `\bord0`.
 * Image offsets animate before truncation to whole pixels. Omitting
   the target offsets in `\t` animates back to (0,0). PNG alpha and
   layer opacity multiply with nearest-integer rounding. Relative PNG
