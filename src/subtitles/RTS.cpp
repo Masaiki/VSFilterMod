@@ -211,6 +211,16 @@ void CWord::Transform(CPoint org)
 {
     double scalex = isOpaqueBox ? 1 : m_style.fontScaleX / 100;
     double scaley = isOpaqueBox ? 1 : m_style.fontScaleY / 100;
+#ifdef _VSMOD
+    // A round trip through the projection moves negative coordinates even
+    // for an identity matrix. Keep the original 1/64-pixel points instead.
+    if (scalex == 1 && scaley == 1 &&
+        !m_style.fontAngleX && !m_style.fontAngleY && !m_style.fontAngleZ &&
+        !m_style.fontShiftX && !m_style.fontShiftY && !m_style.mod_z &&
+        !m_style.mod_fontOrient && !m_style.mod_distort.enabled &&
+        !m_style.mod_rand.X && !m_style.mod_rand.Y && !m_style.mod_rand.Z)
+        return;
+#endif
     const double xzoomf = m_scalex * 20000.0;
     const double yzoomf = m_scaley * 20000.0;
 
@@ -219,6 +229,7 @@ void CWord::Transform(CPoint org)
     double saz = sin((3.1415 / 180) * m_style.fontAngleZ);
     double cax = cos((3.1415 / 180) * m_style.fontAngleX);
     double sax = sin((3.1415 / 180) * m_style.fontAngleX);
+    const bool perspective = true;
     double cay = cos((3.1415 / 180) * m_style.fontAngleY);
     double say = sin((3.1415 / 180) * m_style.fontAngleY);
 
@@ -232,6 +243,9 @@ void CWord::Transform(CPoint org)
     const auto rotation_y = ModRotationAt(m_style.fontAngleY);
     const double cay = rotation_y.cosine;
     const double say = rotation_y.sine;
+
+    // Keep planar paths independent of the script-scaled focal length.
+    const bool perspective = sax || say || m_style.mod_z || m_style.mod_rand.Z;
 
     double xrnd = m_style.mod_rand.X * 100;
     double yrnd = m_style.mod_rand.Y * 100;
@@ -449,15 +463,17 @@ void CWord::Transform(CPoint org)
             __zz = _mm_mul_ps(__pointz, __cay);
             __pointz = _mm_sub_ps(__xx, __zz);
 
-            __m128 __tmpzz = _mm_add_ps(__pointz, __xzoomf); // zz + xzoomf
+            if (perspective) {
+                __m128 __tmpzz = _mm_add_ps(__pointz, __xzoomf); // zz + xzoomf
 
-            __xx = _mm_mul_ps(__pointx, __xzoomf);       // xx * xzoomf
-            __pointx = _mm_div_ps(__xx, _mm_max_ps(__tmpzz, __1000)); // x = (xx * xzoomf) / std::max((zz + xzoomf), 1000.0)
+                __xx = _mm_mul_ps(__pointx, __xzoomf);       // xx * xzoomf
+                __pointx = _mm_div_ps(__xx, _mm_max_ps(__tmpzz, __1000)); // x = (xx * xzoomf) / std::max((zz + xzoomf), 1000.0)
 
-            __tmpzz = _mm_add_ps(__pointz, __yzoomf);       // zz + yzoomf
+                __tmpzz = _mm_add_ps(__pointz, __yzoomf);       // zz + yzoomf
 
-            __yy = _mm_mul_ps(__pointy, __yzoomf);       // yy * yzoomf
-            __pointy = _mm_div_ps(__yy, _mm_max_ps(__tmpzz, __1000)); // y = yy * yzoomf / std::max((zz + yzoomf), 1000.0);
+                __yy = _mm_mul_ps(__pointy, __yzoomf);       // yy * yzoomf
+                __pointy = _mm_div_ps(__yy, _mm_max_ps(__tmpzz, __1000)); // y = yy * yzoomf / std::max((zz + yzoomf), 1000.0);
+            }
 
             __pointx = _mm_add_ps(__pointx, __xorg);
             __pointy = _mm_add_ps(__pointy, __yorg);
@@ -559,8 +575,8 @@ void CWord::Transform(CPoint org)
             yy = y;
             zz = x * say - z * cay;
 
-            x = xx * xzoomf / max(zz + xzoomf, 1000.0);
-            y = yy * yzoomf / max(zz + yzoomf, 1000.0);
+            x = perspective ? xx * xzoomf / max(zz + xzoomf, 1000.0) : xx;
+            y = perspective ? yy * yzoomf / max(zz + yzoomf, 1000.0) : yy;
 
             mpPathPoints[i].x = (LONG)(x + org.x + 0.5);
             mpPathPoints[i].y = (LONG)(y + org.y + 0.5);

@@ -621,7 +621,7 @@ bool Rasterizer::CreateWidenedRegion(int rx, int ry)
     {
         for(ptrdiff_t y = -ry; y <= ry; ++y)
         {
-            int x = (int)(0.5 + sqrt(float(ry * ry - y * y)) * float(rx) / float(ry));
+            int x = (int)(0.5 + sqrt(float(double(ry) * ry - double(y) * y)) * float(rx) / float(ry));
 
             _OverlapRegion(mWideOutline, mOutline, x, y);
         }
