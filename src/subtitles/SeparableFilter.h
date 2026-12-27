@@ -27,6 +27,7 @@
 #include <omp.h>
 #endif
 #include <math.h>
+#include <new>
 
 // Filter an image in horizontal direction with a one-dimensional filter
 // PixelWidth is the distance in bytes between pixels
@@ -110,7 +111,8 @@ struct GaussianKernel
     {
         width = (int)(sigma * 3 + 0.5) | 1; // binary-or with 1 to make sure the number is odd
         if(width < 3) width = 3;
-        kernel = DNew int[width];
+        kernel = new (std::nothrow) int[width];
+        if (!kernel) return;
         kernel[width/2] = (int)(NormalDist(sigma, 0) * 255);
         divisor = kernel[width/2];
         for(int x = width / 2 - 1; x >= 0; x--)

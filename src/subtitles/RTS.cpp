@@ -165,7 +165,8 @@ void CWord::Paint(CPoint p, CPoint org, bool shadow)
     }
     else if((m_p.x & 7) != (p.x & 7) || (m_p.y & 7) != (p.y & 7))
     {
-        Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur);
+        m_fDrawn = Rasterize(p.x & 7, p.y & 7, m_style.fBlur, m_style.fGaussianBlur);
+        if (!m_fDrawn) return;
     }
 
     m_p = p;

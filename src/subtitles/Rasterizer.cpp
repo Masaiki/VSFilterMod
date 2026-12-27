@@ -24,6 +24,8 @@
 #include <math.h>
 #include <vector>
 #include <algorithm>
+#include <memory>
+#include <new>
 #include "Rasterizer.h"
 #include "SeparableFilter.h"
 
@@ -61,6 +63,7 @@ void Rasterizer::_TrashOverlay()
 {
     delete [] mpOverlayBuffer;
     mpOverlayBuffer = NULL;
+    mOverlayWidth = mOverlayHeight = 0;
 }
 
 void Rasterizer::_ReallocEdgeBuffer(int edges)
@@ -641,50 +644,47 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
 {
     _TrashOverlay();
 
-    if(!mWidth || !mHeight)
-    {
-        mOverlayWidth = mOverlayHeight = 0;
-        return true;
-    }
+    if (!mWidth || !mHeight) return true;
+    if (mWidth < 0 || mHeight < 0) return false;
 
     xsub &= 7;
     ysub &= 7;
 
-    int width = mWidth + xsub;
-    int height = mHeight;// + ysub
-
-    mOffsetX = mPathOffsetX - xsub;
-    mOffsetY = mPathOffsetY - ysub;
-
-    mWideBorder = (mWideBorder + 7)&~7;
-
-    if(!mWideOutline.empty() || fBlur || fGaussianBlur > 0)
-    {
-        int bluradjust = 0;
-        if(fGaussianBlur > 0)
-            bluradjust += (int)(fGaussianBlur * 3 * 8 + 0.5) | 1;
-        if(fBlur)
-            bluradjust += 8;
-
-        // Expand the buffer a bit when we're blurring, since that can also widen the borders a bit
-        bluradjust = (bluradjust + 7)&~7;
-
-        width += 2 * mWideBorder + bluradjust * 2;
-        height += 2 * mWideBorder + bluradjust * 2;
-
-        xsub += mWideBorder + bluradjust;
-        ysub += mWideBorder + bluradjust;
-
-        mOffsetX -= mWideBorder + bluradjust;
-        mOffsetY -= mWideBorder + bluradjust;
+    int64_t padding = 0;
+    if (!mWideOutline.empty() || fBlur || fGaussianBlur > 0) {
+        int64_t blur = fBlur ? 8 : 0;
+        if (fGaussianBlur > 0) {
+            const double radius = fGaussianBlur * 3 * 8 + 0.5;
+            if (radius > INT_MAX) return false;
+            blur += static_cast<int>(radius) | 1;
+        }
+        padding = ((int64_t(mWideBorder) + 7) & ~7LL) + ((blur + 7) & ~7LL);
     }
 
-    mOverlayWidth = ((width + 7) >> 3) + 1;
-    // fixed image height
-    mOverlayHeight = ((height + 14) >> 3) + 1;
+    // Two interleaved bytes per pixel. Draw and blur use signed int offsets.
+    const int64_t width = ((mWidth + 2 * padding + xsub + 7) >> 3) + 1;
+    const int64_t height = ((mHeight + 2 * padding + 14) >> 3) + 1;
+    if (padding < 0 || width > INT_MAX / 2 / height ||
+        mPathOffsetX - padding - xsub < INT_MIN ||
+        mPathOffsetY - padding - ysub < INT_MIN) return false;
+    const int pitch = static_cast<int>(2 * width);
+    const int bytes = pitch * static_cast<int>(height);
 
-    mpOverlayBuffer = DNew byte[2 * mOverlayWidth * mOverlayHeight];
-    memset(mpOverlayBuffer, 0, 2 * mOverlayWidth * mOverlayHeight);
+    std::unique_ptr<byte[]> buffer(new (std::nothrow) byte[bytes]());
+    if (!buffer) return false;
+    std::unique_ptr<byte[]> scratch;
+    if (fGaussianBlur > 0 || (fBlur > 0 && width >= 3 && height >= 3)) {
+        scratch.reset(new (std::nothrow) byte[bytes]);
+        if (!scratch) return false;
+    }
+
+    xsub += static_cast<int>(padding);
+    ysub += static_cast<int>(padding);
+    mOffsetX = mPathOffsetX - xsub;
+    mOffsetY = mPathOffsetY - ysub;
+    mOverlayWidth = static_cast<int>(width);
+    mOverlayHeight = static_cast<int>(height);
+    mpOverlayBuffer = buffer.release();
 
     // Are we doing a border?
 
@@ -730,21 +730,19 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
     if(fGaussianBlur > 0)
     {
         GaussianKernel filter(fGaussianBlur);
+        if (!filter.kernel || filter.divisor <= 0) {
+            _TrashOverlay();
+            return false;
+        }
         if(mOverlayWidth >= filter.width && mOverlayHeight >= filter.width)
         {
-            size_t pitch = mOverlayWidth * 2;
-
-            byte *tmp = DNew byte[pitch*mOverlayHeight];
-            if(!tmp) return(false);
-
+            byte* tmp = scratch.get();
             int border = !mWideOutline.empty() ? 1 : 0;
 
             byte *src = mpOverlayBuffer + border;
 
             SeparableFilterX<2>(src, tmp, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor);
             SeparableFilterY<2>(tmp, src, mOverlayWidth, mOverlayHeight, pitch, filter.kernel, filter.width, filter.divisor);
-
-            delete[] tmp;
         }
     }
 
@@ -754,12 +752,8 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
     {
         if(mOverlayWidth >= 3 && mOverlayHeight >= 3)
         {
-            int pitch = mOverlayWidth * 2;
-
-            byte* tmp = DNew byte[pitch*mOverlayHeight];
-            if(!tmp) return(false);
-
-            memcpy(tmp, mpOverlayBuffer, pitch * mOverlayHeight);
+            byte* tmp = scratch.get();
+            memcpy(tmp, mpOverlayBuffer, bytes);
 
             int border = !mWideOutline.empty() ? 1 : 0;
 
@@ -776,8 +770,6 @@ bool Rasterizer::Rasterize(int xsub, int ysub, int fBlur, double fGaussianBlur)
                             + src[-2+pitch] + (src[+pitch] << 1) + src[+2+pitch]) >> 4;
                 }
             }
-
-            delete [] tmp;
         }
     }
 
