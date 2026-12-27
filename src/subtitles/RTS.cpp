@@ -82,11 +82,10 @@ CMyFont::CMyFont(STSStyle& style)
 
 // CWord
 
-CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
+CWord::CWord(STSStyle& style, CStringW str, int ktype, int kstart, int kend)
     : m_style(style), m_str(str)
     , m_width(0), m_ascent(0), m_descent(0)
     , m_ktype(ktype), m_kstart(kstart), m_kend(kend)
-    , m_scalex(scalex), m_scaley(scaley)
     , m_fDrawn(false), m_p(INT_MAX, INT_MAX), m_relativeOrigin(0, 0)
     , m_fLineBreak(false), m_fWhiteSpaceChar(false)
     , m_pOpaqueBox(NULL), isOpaqueBox(false)
@@ -221,8 +220,8 @@ void CWord::Transform(CPoint org)
         !m_style.mod_rand.X && !m_style.mod_rand.Y && !m_style.mod_rand.Z)
         return;
 #endif
-    const double xzoomf = m_scalex * 20000.0;
-    const double yzoomf = m_scaley * 20000.0;
+    // The camera is 312.5 layout pixels away, regardless of the path's coordinate units.
+    constexpr float focal = 20000.0f; // 1/64-pixel path coordinates
 
 #ifndef _VSMOD
     double caz = cos((3.1415 / 180) * m_style.fontAngleZ);
@@ -244,7 +243,6 @@ void CWord::Transform(CPoint org)
     const double cay = rotation_y.cosine;
     const double say = rotation_y.sine;
 
-    // Keep planar paths independent of the script-scaled focal length.
     const bool perspective = sax || say || m_style.mod_z || m_style.mod_rand.Z;
 
     double xrnd = m_style.mod_rand.X * 100;
@@ -267,8 +265,7 @@ void CWord::Transform(CPoint org)
 
         __m128 __xscale = _mm_set_ps1(scalex);
         __m128 __yscale = _mm_set_ps1(scaley);
-        const __m128 __xzoomf = _mm_set_ps1((float)(m_scalex * 20000.0));
-        const __m128 __yzoomf = _mm_set_ps1((float)(m_scaley * 20000.0));
+        const __m128 distance = _mm_set1_ps(focal);
         const __m128 __1000 = _mm_set_ps1(1000.0f);
 
         __m128 __xsz = _mm_setzero_ps();
@@ -464,15 +461,9 @@ void CWord::Transform(CPoint org)
             __pointz = _mm_sub_ps(__xx, __zz);
 
             if (perspective) {
-                __m128 __tmpzz = _mm_add_ps(__pointz, __xzoomf); // zz + xzoomf
-
-                __xx = _mm_mul_ps(__pointx, __xzoomf);       // xx * xzoomf
-                __pointx = _mm_div_ps(__xx, _mm_max_ps(__tmpzz, __1000)); // x = (xx * xzoomf) / std::max((zz + xzoomf), 1000.0)
-
-                __tmpzz = _mm_add_ps(__pointz, __yzoomf);       // zz + yzoomf
-
-                __yy = _mm_mul_ps(__pointy, __yzoomf);       // yy * yzoomf
-                __pointy = _mm_div_ps(__yy, _mm_max_ps(__tmpzz, __1000)); // y = yy * yzoomf / std::max((zz + yzoomf), 1000.0);
+                const __m128 denominator = _mm_max_ps(_mm_add_ps(__pointz, distance), __1000);
+                __pointx = _mm_div_ps(_mm_mul_ps(__pointx, distance), denominator);
+                __pointy = _mm_div_ps(_mm_mul_ps(__pointy, distance), denominator);
             }
 
             __pointx = _mm_add_ps(__pointx, __xorg);
@@ -575,8 +566,9 @@ void CWord::Transform(CPoint org)
             yy = y;
             zz = x * say - z * cay;
 
-            x = perspective ? xx * xzoomf / max(zz + xzoomf, 1000.0) : xx;
-            y = perspective ? yy * yzoomf / max(zz + yzoomf, 1000.0) : yy;
+            const double denominator = max(zz + focal, 1000.0);
+            x = perspective ? xx * focal / denominator : xx;
+            y = perspective ? yy * focal / denominator : yy;
 
             mpPathPoints[i].x = (LONG)(x + org.x + 0.5);
             mpPathPoints[i].y = (LONG)(y + org.y + 0.5);
@@ -616,8 +608,8 @@ bool CWord::CreateOpaqueBox()
 
 // CText
 
-CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley)
-    : CWord(style, str, ktype, kstart, kend, scalex, scaley)
+CText::CText(STSStyle& style, CStringW str, int ktype, int kstart, int kend)
+    : CWord(style, str, ktype, kstart, kend)
 {
     if(m_str == L" ")
     {
@@ -741,7 +733,7 @@ bool CText::CreatePath()
 // CPolygon
 
 CPolygon::CPolygon(STSStyle& style, CStringW str, int ktype, int kstart, int kend, double scalex, double scaley, double baseline)
-    : CWord(style, str, ktype, kstart, kend, scalex, scaley)
+    : CWord(style, str, ktype, kstart, kend)
     , m_scalex(scalex), m_scaley(scaley), m_baseline(baseline)
 {
     ParseStr();
@@ -1931,7 +1923,7 @@ void CRenderedTextSubtitle::ParseString(CSubtitle* sub, CStringW str, STSStyle& 
     str.Replace(L"\\h", L"\x00A0");
 
     auto addText = [&](const CStringW& text) {
-        AddWord(sub, DNew CText(style, text, m_ktype, m_kstart, KaraokeEndMs(), sub->m_scalex, sub->m_scaley));
+        AddWord(sub, DNew CText(style, text, m_ktype, m_kstart, KaraokeEndMs()));
     };
     for(size_t i = 0, j = 0, len = str.GetLength(); j <= len; j++)
     {
