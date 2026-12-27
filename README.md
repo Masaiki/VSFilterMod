@@ -42,6 +42,14 @@ Scripts that worked around earlier rounding may need adjustments.
   layer opacity multiply with nearest-integer rounding. Relative PNG
   names resolve in the last matching `[Graphics]` entry, the working
   directory, the host resource directory, then the subtitle directory.
+* Static rotations use a more accurate value of π. Edges and multicolor
+  gradients may differ slightly from reference frames made with older builds.
+* Explicit karaoke boundaries survive even if the duration rounds to zero.
+  A full-width rectangular clip includes the last output column.
+* A transform selects its image at the start time and animates the offsets.
+  To display it earlier, set the image before the transform. Transparent
+  texels reveal the video inside an outlined glyph. The first texture
+  column now uses the same vertical interpolation as the rest.
 
 Rendering changes since 990ae2b
 =====
